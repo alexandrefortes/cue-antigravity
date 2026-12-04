@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.cue-acceptance/
+# Local deployment receipts include project and task identifiers.
+/ACEITE.md
