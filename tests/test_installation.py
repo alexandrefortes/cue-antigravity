@@ -168,7 +168,7 @@ class ProjectInstallation(unittest.TestCase):
         self.assertTrue(data["plugins"][0]["edited"])
         self.assertEqual(data["plugins"][1]["source"]["path"], "./plugins/cue-antigravity")
 
-    def test_all_cli_entries_recognize_the_legacy_binding(self):
+    def test_personal_install_and_upgrade_leave_existing_project_catalog_untouched(self):
         for action in ("install", "refresh-plugin", "upgrade"):
             with self.subTest(action=action):
                 root = self.root / action
@@ -185,15 +185,27 @@ class ProjectInstallation(unittest.TestCase):
                 item["source"]["path"] = "./.cue-plugin"
                 market.write_text(json.dumps({"name": "shared", "plugins": [self.neighbor, item]}))
                 argv = ["setup_cue.py", action, "--root", str(root), "--service-image", "validated-image"]
-                with (patch("sys.argv", argv), patch("setup_cue.service_id", return_value="service"),
-                      patch("setup_cue.verify_service", return_value=({}, {"target": {}})),
-                      patch("setup_cue.check_global_activation"),
-                      patch("setup_cue.upgrade", side_effect=lambda r, p, image: install.install_package(r, p)) as upgrade,
+                original = market.read_bytes()
+                profile = self.root / "personal"
+                with (patch("sys.argv", [*argv, "--profile", str(profile)]),
+                      patch("cue.runtime.configure_install") as images, patch("cue.personal.install_personal") as publish,
                       contextlib.redirect_stdout(io.StringIO())):
                     setup_cue.main()
-                upgrade.assert_called_once_with(root, project, "validated-image")
-                self.assertEqual("./plugins/cue-antigravity", json.loads(market.read_bytes())["plugins"][1]["source"]["path"])
-                self.assertEqual(b, json.loads((root / install.PACKAGE / "binding.json").read_bytes()))
+                images.assert_called_once_with(profile, "validated-image", "cue-antigravity:local")
+                publish.assert_called_once_with(profile, None)
+                self.assertEqual(original, market.read_bytes())
+                self.assertFalse((root / install.PACKAGE).exists())
+                self.assertEqual(b, json.loads((old / "binding.json").read_bytes()))
+
+    def test_uninstall_with_root_only_removes_legacy_registration(self):
+        profile = self.root / "profile"
+        args = ["setup_cue.py", "uninstall", "--root", str(self.root), "--profile", str(profile)]
+        with (patch("sys.argv", args), patch("cue.personal.uninstall_personal") as personal,
+              patch("cue.legacy_cleanup.cleanup_legacy", return_value=[]) as legacy,
+              contextlib.redirect_stdout(io.StringIO())):
+            setup_cue.main()
+        personal.assert_not_called()
+        legacy.assert_called_once_with(profile, roots=[self.root.resolve()])
 
     def test_explicit_local_disable_and_existing_git_exclusion_survive(self):
         old = self.legacy()

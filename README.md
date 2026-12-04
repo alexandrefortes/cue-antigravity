@@ -1,83 +1,75 @@
 # Cue Antigravity
 
-Cue lets Codex Desktop ask Google Antigravity to investigate a local project. Antigravity can read the source, check Git and run the project's registered test in Docker. Codex receives a short report with the evidence you asked for. A text-only consultation works with just the text you send.
+Cue lets Codex Desktop delegate a review to Google Antigravity. Antigravity opens the relevant sources, checks Git or runs the project's test when requested. Codex receives a compact report. For a critique of supplied text, use `text_only`.
+
+Cue 0.4.2 installs once in your personal Codex profile. Open any supported local Git checkout in that profile to use it. Each checkout has its own queue, history and patch proposals. One Antigravity login serves the profile.
 
 ## Give this to your local agent
 
-Paste this prompt into an agent that can run PowerShell and Docker on your Windows machine. A ChatGPT conversation with only web or cloud access can explain the setup. Installation and verification need access to your machine and Codex Desktop.
+Paste this prompt into an agent that can run PowerShell, Git and Docker on your Windows machine. A web-only chat can guide you through the same commands.
 
 ```text
-Install Cue Antigravity from https://github.com/alexandrefortes/cue. Ask me which local Git project should receive Cue and which test command it should run if either is unclear. Keep the Cue checkout separate from my target project.
+Install Cue Antigravity from https://github.com/alexandrefortes/cue in my personal Codex Desktop profile. Clone the repository into a separate source folder, read its README and OPERACAO.md, check the prerequisites, build the images and run the personal installer. Preserve my files and other plugins. If Cue is already installed per project, inventory those installations and show me the roots before migrating anything.
 
-Read the README and OPERACAO.md. Check the prerequisites, build the images, identify the running container that mounts my project's Git root, and run the project-scoped installer. Preserve my changes and other plugins. Use the installer's optional --codex argument to reconcile the project catalog if needed. Avoid global plugin activation, including codex plugin add.
-
-Give me the interactive login command when it is time to sign in. After I finish, verify the installation in a fresh Codex Desktop Local chat opened at my target root. Use Cue's native info and list tools, compare the registered project and task IDs, and report any check the host prevented.
+Give me the interactive login command so I can sign in myself. Verify Cue in a fresh Local chat opened at my intended Git checkout using the native info and list tools. Show the confirmed root, plugin and service versions, and a known queue ID if the checkout has history. If the host refuses a check, tell me which one. Only configure a test runner if I ask for project tests.
 ```
 
-## What the target project needs
+## Install on Windows
 
-- Windows with Codex Desktop, Git, Node.js 24 on the Desktop process's `PATH`, Python 3.11 or newer, and Docker Desktop running Linux containers.
-- A local Git root with a `.git` directory. A running development container must bind-mount that exact root. Cue needs write access to apply a proposed patch.
-- A test command that works in the development **image**. Cue starts a separate container from that image for each test. Include `/bin/sh`, `tar`, the test runner and its dependencies in the image. Cue requires an image without implicit `VOLUME` declarations. Supply the command as a JSON array with one string per argument, such as `["python","-m","pytest","-q"]` for a project that uses pytest.
-
-## Install from PowerShell
-
-Clone this repository into its own folder. Open PowerShell 7 in that **Cue checkout**, where `setup_cue.py` lives. For `$ProjectRoot`, enter the absolute path to the **project that will use Cue**.
+Use PowerShell 7, Git, Python 3.11 or newer, Node.js 24 on the Desktop process's `PATH`, Codex Desktop with its plugin CLI and Docker Desktop running Linux containers. The first build downloads container images and Google's Antigravity CLI. Run these commands from a separate Cue source checkout.
 
 ```powershell
-$ProjectRoot = (Resolve-Path -LiteralPath (Read-Host 'Target project Git root')).Path
+git clone https://github.com/alexandrefortes/cue.git
+Set-Location cue
 python -B setup_cue.py build
-python -B setup_cue.py targets --root "$ProjectRoot"
+python -B setup_cue.py install
+python -B setup_cue.py login
 ```
 
-The first build downloads container images and the official Antigravity CLI. If `targets` returns `[]`, start the project's development container and check its bind mount. If several entries match, add `--container` and `--directory` to the install command using the values for the intended target.
-
-```powershell
-$TestArgv = Read-Host 'Test command as a JSON array'
-python -B setup_cue.py install --root "$ProjectRoot" --test-json "$TestArgv"
-```
-
-Cue installs at `plugins/cue-antigravity/` under the target root. Its catalog entry uses `./plugins/cue-antigravity`, and the installer configures activation in the project's `.codex/config.toml`. To ask Desktop to refresh its cache during installation, append `--codex "$CueDesktop"` to the install command. For a Microsoft Store installation, set the variable first with this command.
+Complete the Google sign-in in your own terminal. Keep the login code and tokens there. The installer uses `CODEX_HOME` when set and otherwise uses your home directory's `.codex`. It registers the local marketplace `cue-personal` and enables `cue-antigravity@cue-personal`. If several Codex executables are installed, pass the Desktop binary using `--codex`. For a Microsoft Store installation:
 
 ```powershell
 $CueDesktop = Join-Path (Get-AppxPackage OpenAI.Codex).InstallLocation 'app\resources\codex.exe'
+python -B setup_cue.py install --codex "$CueDesktop"
 ```
 
-**Sign in yourself** in an interactive terminal, from the Cue checkout. Complete the Google login in the CLI. Cue keeps the authenticated profile and task history in separate Docker volumes for this project.
+## Verify the active checkout
+
+Open the Git root as a trusted **Local** project in Codex Desktop and start a new chat. Ask “Call Cue's native `info` and `list`. Show the checkout root, loaded package, versions and queue IDs.”
+
+Look for the intended root, `0.4.2` in both version fields, and the shared cache under `plugins/cache/cue-personal/cue-antigravity/0.4.2` in your Codex profile. Cue obtains the checkout from the host's session and starts its Docker service on first use. On a checkout with history, match a known task ID. On a fresh checkout, the queue can be empty.
+
+The supported checkout has a local `.git` directory. If a chat has several workspace roots or an ephemeral chat does not identify its root, open a fresh Local chat for the intended checkout. The [two-checkout acceptance test](acceptance/personal_fixture.py) exercises the native Desktop connection with a disposable profile, two files with the same name, and two consecutive upgrades.
+
+## Add a test when you need one
+
+Source reviews and Git checks can run before a test runner is configured. For tests and code-change proposals, start a development container that bind-mounts the checkout's Git root. Its image must include `/bin/sh`, `tar`, the test command and its dependencies. Use an image without implicit Docker `VOLUME` declarations.
 
 ```powershell
-python -B setup_cue.py login --root "$ProjectRoot"
+$ProjectRoot = (Resolve-Path -LiteralPath (Read-Host 'Checkout Git root')).Path
+python -B setup_cue.py targets --root "$ProjectRoot"
+$TestArgv = Read-Host 'Test command as a JSON array, e.g. ["python","-m","pytest","-q"]'
+python -B setup_cue.py configure --root "$ProjectRoot" --test-json "$TestArgv"
 ```
 
-## Verify in Codex Desktop
+If several containers match, add `--container` and `--directory` to `configure` with the values from `targets`. Cue stores the test settings in the personal profile for this checkout. To request evidence, ask, for example, “Use Cue to check Git and run the registered test. Give me the finding, its source and the exit code.” A failing test counts as a run.
 
-Open the target root as a trusted project and start a **new Local chat**. Ask “Use Cue Antigravity's native MCP tools to call `info` and `list`. Show the registered project, loaded package and task IDs.”
+## Upgrade, migrate or uninstall
 
-Check the tool calls in the chat. The project identity in `info` should match `plugins/cue-antigravity/binding.json` in the target root. The loaded package can be in the Desktop cache. A fresh project's queue can be empty. On an existing installation, compare the task IDs with the ones recorded before installation. If the host blocks a call, report that verification as pending.
+After obtaining the new Cue sources, run `python -B setup_cue.py build` and `python -B setup_cue.py upgrade` once. For custom image tags, pass the same `--service-image` and `--provider-image` values to both commands. Start a fresh Local chat to verify the new versions.
 
-## Upgrade from 0.3.0
+For an older per-project installation, first run `python -B setup_cue.py inventory-legacy` and record that checkout's task IDs. Run `python -B setup_cue.py migrate-legacy --root "$ProjectRoot"` for the intended checkout and compare its queue afterward. Legacy volumes stay available. The optional `import-login --root "$ProjectRoot"` imports the account credential from that specific legacy project only with the account owner's explicit authorization.
 
-From the Cue 0.3.1 checkout, build the service image and upgrade the target project. Use the `$ProjectRoot` and `$CueDesktop` values from the installation steps above.
-
-```powershell
-docker build --target service -t cue-service:0.3.1 .
-python -B setup_cue.py upgrade --root "$ProjectRoot" --service-image cue-service:0.3.1 --codex "$CueDesktop"
-```
-
-In a new Local chat, call `info` and check that both `bridge_version` and `service_version` report `0.3.1`.
+To remove the personal plugin, run `python -B setup_cue.py uninstall` and open a fresh chat. The account volume, checkout state and test preferences survive removal. The older `uninstall --root "$ProjectRoot"` command removes only that checkout's legacy installation. See the [operations guide in Portuguese](OPERACAO.md).
 
 ## Docker security
 
-**The Cue service is trusted infrastructure.** It mounts the registered Git root read-write at `/workspace`, its project state volume at `/state`, and the Docker engine socket at `/var/run/docker.sock`. That socket gives the controller authority to create containers and mount host files. Install a copy of Cue you trust on a machine and Docker engine you control.
+The Cue service is trusted infrastructure. It mounts the checkout read-write at `/workspace`, its state volume at `/state`, and the Docker engine socket at `/var/run/docker.sock`. The socket gives the controller authority to create containers and mount host files. Install a distribution you trust on a machine and engine you control.
 
-| Component | What it can access |
+| Component | Access |
 | --- | --- |
-| Antigravity provider | Has network access to reach the model and mounts this project's login profile. The project folder and Docker socket are absent. In project mode, the service sends requested evidence such as source excerpts, Git diffs and test output to the provider. In text-only mode, the service sends the supplied text and its session history. |
-| Registered test | Runs against a disposable copy in `/work` as UID/GID 65534. The live project, account profile and Docker socket are absent. The root filesystem is read-only, all Linux capabilities are dropped, and the test has a 1 GiB memory limit, a 180-process limit and a 180-second execution timeout. Networking is off by default. A test can use a dedicated, preconfigured network only after a one-time FIDO2 authorization for that test command and snapshot. |
-| Patch application | Proposed edits stay in the isolated copy until an authorized `patch apply` call. Cue requires a test run of the final proposed version and records the exit code. Before writing, the service checks the affected files and Git index entries. It reports conflicts and keeps the proposal for review. |
+| Antigravity provider | Mounts a private home for the active checkout and uses the network to reach the model. A helper with networking disabled synchronizes only the login credential with the personal account. Conversation files stay in that checkout's provider home. The provider has no checkout mount or Docker socket. In project mode, the service can send source excerpts, Git diffs and test output. In text-only mode, it sends the supplied text and that session's history. |
+| Registered test | Runs in a disposable copy as UID/GID 65534, without host, account or socket mounts. The container drops Linux capabilities, uses a read-only root filesystem and has a 1 GiB memory limit, 180-process limit and 180-second execution timeout. Networking is off by default. A dedicated test network requires a signed one-time authorization. |
+| Proposed changes | Cue requires a test run of the final edited copy. Before applying a proposal, it rechecks affected files and Git index entries. Conflicts leave the proposal available for review. |
 
-Use `--exclude-path` during installation for private material that should stay out of project evidence and test copies. Cue filters known credential paths and patterns. Review what your own tests print and what secrets your project image contains. The [Docker integration checks](acceptance/docker_check.py) and [Windows link and junction checks](acceptance/workspace_mount.py) show how the isolation is tested.
-
-In project mode, the reviewer can discover, read and inspect Git changes throughout the checkout's root `.agents/` and `.codex/` directories. Both are read-only to proposals. Credential filters, explicit exclusions and checkout boundaries still apply. Ignored files need a concrete reference. To review Cue itself, supply the exact path of a distributed file such as `plugins/cue-antigravity/plugin.json`. The generated `binding.json` stays private.
-
-For migration, upgrade, uninstall and approval procedures, see the [operations guide in Portuguese](OPERACAO.md). The [test suite](tests/) and [acceptance scripts](acceptance/) are available alongside the installer.
+In project mode, Antigravity can read eligible files under the checkout's root `.agents/` and `.codex/`. Both trees are read-only to proposals. Ignored files need a concrete reference. Use `configure --root "$ProjectRoot" --exclude-path relative/path` to omit private material from reads, Git evidence and test copies. Review what your tests print and what secrets your test image contains. [Workspace policy tests](tests/test_workspace.py) and [Docker mount checks](acceptance/workspace_mount.py) cover sensitive files, exclusions and filesystem links.

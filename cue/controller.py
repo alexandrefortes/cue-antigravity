@@ -13,15 +13,18 @@ from .names import container_name
 from .workspace import readable, clean_text
 
 
-def private_profile(project):
+def private_profile(project, *, personal=False):
     name = "cue-" + project + "-profile"
     v = json.loads(docker("volume", "inspect", name))[0]
+    labels = {"io.cue.project": project, "io.cue.role": "profile"}
+    if personal:
+        labels["io.cue.installation"] = "personal"
     if (
         v["Name"] != name
         or v["Driver"] != "local"
         or v["Scope"] != "local"
         or v.get("Options")
-        or v["Labels"] != {"io.cue.project": project, "io.cue.role": "profile"}
+        or v["Labels"] != labels
     ):
         raise ValueError("Perfil Docker não corresponde ao vínculo privado deste projeto")
     return name
@@ -92,7 +95,7 @@ def archive(files):
 class Controller:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.project = cfg["project"]
+        self.project = cfg.get("runtime_id", cfg["project"])
         if not re.fullmatch("[a-f0-9]{24}", self.project):
             raise ValueError("Identidade inválida")
 
@@ -109,6 +112,9 @@ class Controller:
 
     def target(self):
         t = self.cfg["target"]
+        if self.cfg.get("personal") and not t.get("container"):
+            # Project reads use the checkout already verified by verify_binding.
+            return os.environ["HOSTNAME"]
         if t["compose"] and t["service"]:
             candidates = docker(
                 "ps",
@@ -126,7 +132,7 @@ class Controller:
         for c in json.loads(docker("inspect", *candidates)) if candidates else []:
             if c["Image"] == t["image"] and any(
                 m["Type"] == "bind"
-                and m["Source"] == t["source"]
+                and mount_source(m["Source"]) == mount_source(t["source"])
                 and m["Destination"] == t["directory"]
                 for m in c["Mounts"]
             ):
@@ -139,6 +145,20 @@ class Controller:
         if not re.fullmatch("[a-f0-9]{32}", task):
             raise ValueError("ID inválido")
         return {"io.cue.project": self.project, "io.cue.task": task, "io.cue.role": "temporary"}
+
+    def provider_home(self):
+        return private_profile(self.project, personal=bool(self.cfg.get("personal")))
+
+    def sync_login(self, phase):
+        if self.cfg.get("personal"):
+            account = private_profile(self.cfg["account"], personal=True)
+            image = docker("inspect", "--type", "container", "--format", "{{.Image}}", os.environ["HOSTNAME"])
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image) or self.cfg["account"] == self.project:
+                raise ValueError("Volumes privados ou imagem de sincronização inválidos")
+            docker("run", "--rm", "--read-only", "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN",
+                   "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges", "--log-driver", "none",
+                   "--volume", account + ":/account", "--volume", self.provider_home() + ":/checkout",
+                   "--entrypoint", "python", image, "-B", "-m", "cue.provider_login", self.project, phase)
 
     def create(self, task, role, args):
         labels = self.labels(task)
@@ -196,17 +216,14 @@ class Controller:
         ]
         for cid in docker("ps", "-aq", "--no-trunc", *opts).split():
             self.remove(task, cid)
+        self.sync_login("finish")
 
     def models(self):
-        # This one-shot CLI mounts only its project's account. No working tree or engine socket.
-        raw = docker(
-            "run", "--rm", "--name", container_name(self.cfg["target"]["source"], self.project, "models")
-            + "-" + uuid.uuid4().hex, "--label", "io.cue.project=" + self.project,
-            "--label", "io.cue.role=catalog", "--read-only", "--tmpfs", "/tmp:mode=1777,size=64m",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none",
-            "--pids-limit", "180", "--memory", "1g", "--volume", private_profile(self.project)
-            + ":/home/agent", self.cfg["provider"], "models",
-        )
+        self.sync_login("prepare")
+        try:
+            raw = self.models_output()
+        finally:
+            self.sync_login("finish")
         models = {}
         for line in raw.splitlines():
             model, sep, label = line.partition("\t")
@@ -225,6 +242,17 @@ class Controller:
         if not models:
             raise ValueError("A CLI não forneceu um catálogo de modelos reconhecível")
         return list(models.values())
+
+    def models_output(self):
+        # The catalog shares the ACP session's project-private HOME.
+        return docker(
+            "run", "--rm", "--name", container_name(self.cfg["target"]["source"], self.project, "models")
+            + "-" + uuid.uuid4().hex, "--label", "io.cue.project=" + self.project,
+            "--label", "io.cue.role=catalog", "--read-only", "--tmpfs", "/tmp:mode=1777,size=64m",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none",
+            "--pids-limit", "180", "--memory", "1g", "--volume", self.provider_home()
+            + ":/home/agent", self.cfg["provider"], "models",
+        )
 
     def read_pdf(self, task, data, page):
         # Run the parser in a disposable sibling with neither credentials, mounts nor network.
@@ -246,14 +274,13 @@ class Controller:
         return json.loads(parsed.stdout)
 
     async def provider(self, task):
-        # The account container mounts only the project's profile. Textual sessions
-        # do not need a running development target or any access to its workspace.
+        await asyncio.to_thread(self.sync_login, "prepare")
         cid = self.create(
             task,
             "provider",
             [
                 "--volume",
-                private_profile(self.project) + ":/home/agent",
+                self.provider_home() + ":/home/agent",
                 self.cfg["provider"],
                 "acp",
                 "--include-default-customizations=false",
@@ -273,7 +300,7 @@ class Controller:
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "16",
                 "--memory", "64m", "--label", "io.cue.role=policy-check", "--label",
                 "io.cue.project=" + self.project, "--log-driver", "none",
-                "--volume", private_profile(self.project) + ":/home/agent:ro", "--entrypoint",
+                "--volume", self.provider_home() + ":/home/agent:ro", "--entrypoint",
                 "python", image, "-c",
                 "from cue.controller import check_account_policy; check_account_policy('/home/agent')",
             )

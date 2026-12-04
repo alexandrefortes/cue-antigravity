@@ -120,7 +120,10 @@ class Worker:
         try:
             project = None
             if mode == "project":
-                await asyncio.to_thread(self.ctrl.target)
+                if "test" in request.get("required_evidence", []) and not self.ctrl.cfg.get("test"):
+                    raise ValueError("Este checkout não tem teste cadastrado. Use setup_cue.py configure --root com --test-json.")
+                if self.ctrl.cfg.get("personal") is not True:
+                    await asyncio.to_thread(self.ctrl.target)
                 project = ProjectTurn(self, task, request, results)
                 if row["parent"]:
                     project.previous(row["parent"])
@@ -378,6 +381,8 @@ class ProjectTurn:
         return "Updated isolated copy. Run the test to verify changes."
 
     async def test(self, cmd):
+        if not self.ctrl.cfg.get("test"):
+            raise ValueError("Teste não cadastrado para este checkout. Use setup_cue.py configure --root com --test-json.")
         network = cmd.get("network", False)
         if type(network) is not bool:
             raise ValueError("Solicitação de rede inválida")

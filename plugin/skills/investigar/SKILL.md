@@ -13,9 +13,9 @@ O Codex usa um modelo da OpenAI. O segundo parecer pode vir de outra família, c
 
 ## Projeto e fila
 
-Use as ferramentas MCP nativas do chat. Para conferir uma instalação ou investigar uma fila inesperada, abra a raiz do projeto em um novo chat Local. Compare o `project` de `info` com o de `plugins/cue-antigravity/binding.json` dessa raiz. Se houver histórico conhecido, compare também os IDs de `list`. Em caso de divergência, informe-a e suspenda ações sobre tarefas ou propostas até confirmar o projeto. Uma fila vazia, por si só, não identifica o projeto.
+O Cue é opcional e a instalação é pessoal (`cue-antigravity@cue-personal`). Use as ferramentas MCP nativas do chat Local. Para conferir a instalação ou investigar uma fila inesperada, chame `info`. Compare `root` com a raiz Git do checkout aberto e, se houver histórico conhecido, os IDs de `list` com os desse projeto. Dois checkouts devem mostrar a mesma cópia de `loaded_package` e raízes diferentes. Em caso de divergência, suspenda ações sobre tarefas e propostas até confirmar o projeto.
 
-Se a descoberta anunciar o Cue, mas o primeiro `info` ou `list` em um chat novo devolver `unknown MCP server`, aguarde brevemente e repita a leitura uma vez. Se a ferramenta continuar indisponível, informe qual faltou e confira a ativação na raiz aberta em modo Local. Evite `codex plugin add`, que ativa o pacote no perfil inteiro. Respeite recusas do host. A ponte pelo terminal ou o Docker direto usam as permissões do shell e não verificam a conexão MCP do chat.
+Se o primeiro `info` ou `list` em um chat novo devolver `unknown MCP server`, aguarde brevemente e repita a leitura uma vez. Se a ferramenta continuar indisponível, confira a instalação no perfil pessoal e o uso de um chat Local com checkout Git. Uma raiz ausente ou ambígua precisa ser resolvida no host. Nenhum argumento do pedido seleciona outro checkout. Respeite recusas do host. A ponte pelo terminal e o Docker direto usam as permissões do shell.
 
 ## Pedidos e retomadas
 
@@ -31,7 +31,7 @@ Se a delegação for bloqueada ou o provedor falhar, informe o estado e o modelo
 
 Em `project` (padrão), deixe o Antigravity localizar e abrir as fontes. Para um arquivo ignorado pelo Git, envie o caminho relativo exato em `references`. Isso permite ler um arquivo elegível, sem autorizar escrita nem varredura da pasta. Se o Cue informar que mudou a versão de um arquivo lido ou sua entrada no índice, inicie uma investigação da base atual com nova chave, sem `previous`.
 
-Em uma revisão de instalação, peça que o Antigravity examine o catálogo, a ativação e os agentes na própria raiz. A descoberta e o Git abrangem `.agents/` e `.codex/` recursivamente. As propostas não podem alterar essas árvores. Para revisar a distribuição do Cue, indique o caminho exato em `references`, por exemplo `plugins/cue-antigravity/mcp.json`. O `binding.json` do instalador é privado. Se a leitura for recusada, informe o caminho e a regra que impediu a verificação.
+Em uma revisão de configuração do projeto, a descoberta e o Git abrangem `.agents/` e `.codex/` da raiz recursivamente, com escrita bloqueada. O marketplace pessoal pertence ao perfil de quem usa o Codex e fica fora do checkout. Ao revisar uma instalação antiga ainda presente no projeto, indique em `references` o caminho exato do arquivo distribuído. O `binding.json` antigo é privado. Se a leitura for recusada, informe o caminho e a regra que impediu a verificação.
 
 Se o pedido exigir Git, o teste cadastrado ou ambos, inclua `required_evidence: ["git"]`, `["test"]` ou `["git", "test"]`. A exigência vale para aquele turno. Repita-a na réplica se for necessária uma nova verificação. O Git mostra o estado do projeto registrado. Para revisar as mudanças da cópia proposta, use `patch` com `action: "inspect"`.
 

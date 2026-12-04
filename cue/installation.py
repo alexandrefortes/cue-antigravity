@@ -84,18 +84,23 @@ def private(root):
     return local(root, ".git/cue-antigravity")
 
 
+def install_lock(root, *, scratch=None):
+    directory = scratch if scratch is not None else private(root)
+    lock = local(root, (directory / "installer.lock").relative_to(root))
+    return file_lock(lock)
+
+
 @contextmanager
-def install_lock(root):
-    lock = local(root, ".git/cue-antigravity/installer.lock")
+def file_lock(lock, *, wait=False):
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 
@@ -110,14 +115,15 @@ def receipt(root, b):
     return path, data
 
 
-def backup_name(root, path):
+def backup_name(root, path, scratch=None):
     key = sha(path.relative_to(root).as_posix().encode())
-    return local(root, ".git/cue-antigravity/previous-" + key)
+    directory = scratch if scratch is not None else private(root)
+    return local(root, (directory / ("previous-" + key)).relative_to(root))
 
 
-def recover_file(root, path):
+def recover_file(root, path, scratch=None):
     """After loss of the installer, expose the original again if publication was interrupted."""
-    backup = backup_name(root, path)
+    backup = backup_name(root, path, scratch)
     if backup.exists() and not path.exists():
         try:
             publish_exclusive(backup, path)
@@ -132,14 +138,14 @@ def publish_exclusive(source, path):
         os.link(source, path)
 
 
-def edit(root, path, transform):
+def edit(root, path, transform, *, scratch=None):
     """Move the *actual* previous version aside before publishing with exclusive create.
 
     Editors need not honor our installer lock. If a later editor creates the path
     in the short publication window, its file and the displaced original both survive.
     """
-    recover_file(root, path)
-    backup = backup_name(root, path)
+    recover_file(root, path, scratch)
+    backup = backup_name(root, path, scratch)
     previous = read(path)
     if backup.exists():
         saved = read(backup)
@@ -156,7 +162,7 @@ def edit(root, path, transform):
         displaced = read(backup)
         new = transform(displaced)
         if new is not None:
-            with tempfile.NamedTemporaryFile(dir=private(root), delete=False) as tmp:
+            with tempfile.NamedTemporaryFile(dir=backup.parent, delete=False) as tmp:
                 stage = Path(tmp.name)
                 tmp.write(new)
                 tmp.flush()
@@ -175,7 +181,7 @@ def edit(root, path, transform):
     except FileExistsError as exc:
         raise ValueError(f"Arquivo criado durante a publicação: {path}. Original preservado em {backup}") from exc
     except BaseException:
-        recover_file(root, path)
+        recover_file(root, path, scratch)
         raise
 
 

@@ -1,4 +1,4 @@
-"""Install the local package and register a single Docker workspace. Python 3.11+."""
+"""Install the Cue personal plugin and manage isolated project runtimes. Python 3.11+."""
 import argparse
 import hashlib
 import json
@@ -116,7 +116,7 @@ def targets(root):
     return result
 
 
-def ensure_volume(project, role):
+def ensure_volume(project, role, *, personal=False):
     name = f"cue-{project}-{role}"
     docker(
         "volume",
@@ -125,17 +125,21 @@ def ensure_volume(project, role):
         f"io.cue.project={project}",
         "--label",
         f"io.cue.role={role}",
+        *(["--label", "io.cue.installation=personal"] if personal else []),
         name,
     )
-    return verify_volume(project, role)
+    return verify_volume(project, role, personal=personal)
 
 
-def verify_volume(project, role):
+def verify_volume(project, role, *, personal=False):
     name = f"cue-{project}-{role}"
     stored = json.loads(docker("volume", "inspect", name))[0]
     labels = stored["Labels"] or {}
+    expected = {"io.cue.project": project, "io.cue.role": role}
+    if personal:
+        expected["io.cue.installation"] = "personal"
     if (
-        labels != {"io.cue.project": project, "io.cue.role": role}
+        labels != expected
         or stored["Name"] != name
         or stored["Driver"] != "local"
         or stored["Scope"] != "local"
@@ -159,13 +163,22 @@ def service_id(project):
 
 
 def start_service(root, cfg, image):
-    project = cfg["project"]
+    project = cfg.get("runtime_id", cfg["project"])
+    if cfg.get("personal"):
+        home = ensure_volume(project, "profile", personal=True)
+        # Populate the checkout's private HOME from its provider image before importing login.
+        docker("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
+               "--security-opt", "no-new-privileges", "--volume", home + ":/home/agent",
+               "--entrypoint", "/bin/true", cfg["provider"])
+    labels = (["--label", "io.cue.installation=personal", "--label", "io.cue.checkout=" + cfg["project"]]
+              if cfg.get("personal") else [])
     return docker(
         "run", "-d", "--name", container_name(root, project, "service"), "--restart", "unless-stopped",
         "--tmpfs", "/tmp:mode=1777,size=256m", "--network", "none",
-        "--label", "io.cue.project=" + project, "--label", "io.cue.role=service",
+        "--label", "io.cue.project=" + project, "--label", "io.cue.role=service", *labels,
         "--volume", "/var/run/docker.sock:/var/run/docker.sock",
-        "--volume", ensure_volume(project, "state") + ":/state", "--volume", str(root) + ":/workspace",
+        "--volume", ensure_volume(project, "state", personal=bool(cfg.get("personal"))) + ":/state",
+        "--volume", str(root) + ":/workspace",
         "--env", "CUE_CONFIG=" + json.dumps(cfg), image,
     )
 
@@ -202,10 +215,10 @@ with sqlite3.connect('file:/state/tasks.sqlite?mode=rw', uri=True, timeout=10) a
 """
 
 
-def stop_idle(info, project):
+def stop_idle(info, project, *, storage=None):
     cid = info["Id"]
     args = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--volume",
-            f"cue-{project}-state:/state", "--entrypoint", "python", info["Image"], "-c",
+            f"cue-{storage or project}-state:/state", "--entrypoint", "python", info["Image"], "-c",
             LOCK_HELPER, project, IDLE_SQL]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as helper:
         try:
@@ -323,10 +336,10 @@ def verify_requested_settings(args, cfg):
         raise ValueError("O serviço já está associado a outra configuração. Use o alvo e o teste registrados.")
 
 
-def decide(project, task, identity_file):
+def decide(project, task, identity_file, *, cid=None):
     from cue.store import dump
 
-    cid = service_id(project)
+    cid = cid or service_id(project)
     if not cid:
         raise ValueError("Serviço cue não encontrado para este projeto")
 
@@ -366,163 +379,74 @@ def decide(project, task, identity_file):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["targets", "install", "upgrade", "refresh-plugin", "uninstall", "login", "build", "decide"])
-    parser.add_argument("--root", type=Path, default=Path.cwd())
+    from cue import runtime
+    from cue.personal import install_personal, profile_path, uninstall_personal
+
+    parser = argparse.ArgumentParser(description="Cue Antigravity no marketplace pessoal do Codex.")
+    parser.add_argument("action", choices=["build", "install", "upgrade", "refresh-plugin", "uninstall",
+                                           "targets", "configure", "login", "import-login", "decide", "runtime",
+                                           "inventory-legacy", "migrate-legacy"])
+    parser.add_argument("--profile", type=Path, help="perfil pessoal do Codex (padrão: CODEX_HOME)")
+    parser.add_argument("--root", type=Path, help="checkout para configurar, consultar ou migrar")
     parser.add_argument("--container")
     parser.add_argument("--directory")
-    parser.add_argument("--test-json", help="argv do teste cadastrado")
-    parser.add_argument("--exclude-path", action="append", default=[],
-                        help="arquivo ou diretório fora das tarefas, relativo à raiz (repetível, sem curingas)")
-    parser.add_argument("--signer", type=Path, help="chave pública SSH FIDO2 do aprovador")
-    parser.add_argument("--network", help="rede Docker específica permitida mediante assinatura")
+    parser.add_argument("--test-json", help="argv do teste particular deste checkout")
+    parser.add_argument("--exclude-path", action="append", default=[], help="exclusão relativa ao checkout")
+    parser.add_argument("--signer", type=Path)
+    parser.add_argument("--network")
     parser.add_argument("--slots", type=int)
-    parser.add_argument("--codex", help="executável do Desktop para reconciliar o catálogo na raiz")
-    parser.add_argument("--service-image", default="cue-service:local", help="imagem do serviço Cue validada")
-    parser.add_argument("--task", help="ID da tarefa aguardando aprovação")
-    parser.add_argument("--identity-file", type=Path, help="identidade OpenSSH FIDO2 da pessoa")
+    parser.add_argument("--codex", help="executável do Codex Desktop")
+    parser.add_argument("--service-image", default="cue-service:local")
+    parser.add_argument("--provider-image", default="cue-antigravity:local")
+    parser.add_argument("--task")
+    parser.add_argument("--identity-file", type=Path)
     args = parser.parse_args()
-    root = args.root.resolve(strict=True)
-    project = identity(root)
     if args.action == "build":
-        for target, tag in (("service", "cue-service:local"), ("provider", "cue-antigravity:local")):
+        for target, tag in (("service", args.service_image), ("provider", args.provider_image)):
             subprocess.run(["docker", "build", "--target", target, "-t", tag, str(SOURCE)], check=True)
         return
-    if not (root / ".git").is_dir():
-        raise ValueError("Escolha a raiz Git do projeto")
-    if args.action == "uninstall":
-        uninstall(root, project)
-        if args.codex:
-            reconcile(args.codex, root)
+    profile = args.profile.expanduser().resolve() if args.profile else profile_path()
+    if args.action in ("install", "upgrade", "refresh-plugin"):
+        configure = any((args.test_json, args.exclude_path, args.container, args.directory,
+                         args.signer, args.network, args.slots is not None))
+        if configure and not args.root:
+            parser.error("Informe --root ao configurar preferências de um checkout")
+        runtime.configure_install(profile, args.service_image, args.provider_image)
+        print("Marketplace pessoal:", install_personal(profile, args.codex))
+        if configure:
+            runtime.configure_checkout(profile, args.root.resolve(strict=True), args)
         return
-    if args.action in ("install", "refresh-plugin", "upgrade"):
-        market, b, existing = locate(root, project)
-        check_global_activation(b)
-        if args.action == "upgrade" or existing:
-            current = service_id(project)
-            if args.action == "install" and current:
-                _, cfg = verify_service(root, project, current)
-                verify_requested_settings(args, cfg)
-            if existing and not current and not rollback_ids(project):
-                if args.action == "refresh-plugin":
-                    raise ValueError("Serviço registrado ausente. Use install com o alvo do projeto.")
-                if args.action == "upgrade":
-                    raise ValueError("Serviço registrado ausente")
-            else:
-                print("Catálogo do Cue Antigravity:", upgrade(root, project, args.service_image))
-                if args.codex:
-                    reconcile(args.codex, root)
-                return
-        if args.action == "refresh-plugin":
-            raise ValueError("Use install para a primeira instalação deste projeto")
-    if args.action == "decide":
-        if not args.task or not args.identity_file or not sys.stdin.isatty():
-            raise ValueError("Use um terminal interativo, --task e --identity-file")
-        decide(project, args.task, args.identity_file)
+    if args.action == "uninstall" and args.root is None:
+        for path in uninstall_personal(profile, args.codex):
+            print("Arquivos personalizados preservados em", path)
+        return
+    if args.action in ("inventory-legacy", "migrate-legacy", "uninstall"):
+        from cue.legacy_cleanup import inventory_legacy, cleanup_legacy
+        roots = [args.root.resolve(strict=True)] if args.root else []
+        report = (inventory_legacy(profile, roots=roots) if args.action == "inventory-legacy"
+                  else cleanup_legacy(profile, roots=roots))
+        print(json.dumps(report, indent=2, ensure_ascii=False))
         return
     if args.action == "login":
-        if docker("ps", "-aq", "--filter", "name=^/cue-" + project + "-login$"):
-            raise ValueError("Já existe um login iniciado pelo instalador anterior neste projeto")
-        profile = ensure_volume(project, "profile")
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--name",
-                container_name(root, project, "login"),
-                "--label",
-                f"io.cue.project={project}",
-                "--label",
-                "io.cue.role=login",
-                "-it",
-                "--read-only",
-                "--tmpfs",
-                "/tmp:mode=1777",
-                "--cap-drop",
-                "ALL",
-                "--security-opt",
-                "no-new-privileges",
-                "--log-driver",
-                "none",
-                "--volume",
-                profile + ":/home/agent",
-                "cue-antigravity:local",
-                "acp",
-                "--login",
-                "--include-default-customizations=false",
-            ],
-            check=True,
-        )
+        runtime.login(profile)
         return
-    choices = targets(root)
-    if args.action == "targets":
-        print(json.dumps(choices, indent=2))
-        return
-    matches = [
-        x
-        for x in choices
-        if (not args.container or x["container"] == args.container)
-        and (not args.directory or x["directory"] == args.directory)
-    ]
-    if len(matches) != 1:
-        raise ValueError("Selecione um serviço e diretório ativos: " + json.dumps(choices))
-    test = json.loads(args.test_json or "null")
-    if not isinstance(test, list) or not test or not all(isinstance(x, str) and x for x in test):
-        raise ValueError("Cadastre o argv do teste em --test-json")
-    slots = 4 if args.slots is None else args.slots
-    if not 1 <= slots <= 32:
-        raise ValueError("Quantidade de vagas inválida")
-    signer = args.signer.read_text().strip().split()[:2] if args.signer else []
-    if signer and (
-        len(signer) != 2
-        or signer[0] not in ("sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
-    ):
-        raise ValueError("Use chave pública FIDO2 com verificação de usuário")
-    if args.network:
-        net = json.loads(docker("network", "inspect", args.network))[0]
-        if net["Driver"] != "bridge" or net["Name"] == "bridge":
-            raise ValueError("Cadastre uma rede bridge dedicada")
-    target = matches[0]
-    image = json.loads(docker("image", "inspect", target["image"]))[0]
-    if image["Config"].get("Volumes"):
-        raise ValueError("Imagem do projeto declara volumes implícitos sem suporte")
-    cfg = dict(
-        project=project,
-        target=target,
-        test=test,
-        slots=slots,
-        signer=" ".join(signer),
-        network=args.network,
-        network_id=net["Id"] if args.network else None,
-        provider=docker("image", "inspect", "--format", "{{.Id}}", "cue-antigravity:local"),
-    )
-    if args.exclude_path:
-        if not all(valid_relative_path(path) for path in args.exclude_path):
-            raise ValueError("Use caminhos relativos literais com / em --exclude-path")
-        cfg["excluded_paths"] = sorted(set(args.exclude_path))
-    require_policy(args.service_image)
-    ensure_volume(project, "state")
-    ensure_volume(project, "profile")
-    name = container_name(root, project, "service")
-    existing = service_id(project)
-    service_image = docker("image", "inspect", "--format", "{{.Id}}", args.service_image)
-    if existing:
-        c = json.loads(docker("inspect", existing))[0]
-        name = c["Name"].lstrip("/")
-        if "CUE_CONFIG=" + json.dumps(cfg) not in c["Config"]["Env"] or c["Image"] != service_image:
-            raise ValueError(
-                "Para reassociar, conclua os turnos e remova só o contêiner de serviço "
-                + name
-                + "; repita install. Os volumes persistem."
-            )
-        docker("start", existing)
-    else:
-        start_service(root, cfg, service_image)
-    print("Catálogo do Cue Antigravity:", install_package(root, project))
-    print(name)
-    if args.codex:
-        reconcile(args.codex, root)
+    root = (args.root or Path.cwd()).resolve(strict=True)
+    if args.action == "import-login":
+        if not args.root:
+            parser.error("Indique o checkout cuja conta foi escolhida em --root")
+        runtime.import_login(profile, root)
+    elif args.action == "configure":
+        runtime.configure_checkout(profile, root, args)
+        print("Preferências pessoais:", runtime.project_settings(profile, root))
+    elif args.action == "targets":
+        print(json.dumps(targets(root), indent=2))
+    elif args.action == "runtime":
+        print(json.dumps(runtime.checkout_runtime(profile, root)))
+    elif args.action == "decide":
+        if not args.task or not args.identity_file or not sys.stdin.isatty():
+            raise ValueError("Use um terminal interativo, --task e --identity-file")
+        service = runtime.checkout_runtime(profile, root)
+        decide(service["project"], args.task, args.identity_file, cid=service["service"])
 
 
 if __name__ == "__main__":

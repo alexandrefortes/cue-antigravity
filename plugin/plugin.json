@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "cue",
-  "version": "0.3.1",
+  "name": "cue-antigravity",
+  "version": "0.4.2",
   "description": "Delegue revisões, investigações e sínteses. O Antigravity examina as fontes e confere as evidências. O Codex usa o parecer e acrescenta sua própria análise quando a comparação faz parte do pedido.",
   "extensions": {
     "com.openai": {

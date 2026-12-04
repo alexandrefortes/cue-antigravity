@@ -109,7 +109,7 @@ class Service:
         if name == "models":
             return await asyncio.to_thread(self.ctrl.models)
         if name == "info":
-            return {"project": self.s.project, "root": self.ctrl.cfg["target"]["source"],
+            return {"project": self.s.project, "root": self.ctrl.cfg.get("root") or self.ctrl.cfg["target"]["source"],
                     "service_version": __version__}
         if name in ("delegate", "consult"):
             if name == "consult":
@@ -144,7 +144,10 @@ class Service:
             if type(full) != bool or ("full" in args and args["action"] != "inspect"):
                 raise ValueError("full é uma opção booleana de inspect")
             if args["action"] in ("apply", "resume"):
-                self.ctrl.target()
+                if self.ctrl.cfg.get("personal") is True:
+                    self.ctrl.verify_binding()
+                else:
+                    self.ctrl.target()
             return patch_action(
                 self.s, self.root, task, args["id"], args["action"],
                 self.ctrl.cfg.get("excluded_paths", ()), full=full,
