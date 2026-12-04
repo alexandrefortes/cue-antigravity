@@ -13,13 +13,16 @@ python -B setup_cue.py install --root F:\projetos\exemplo --test-json '["python"
 python -B setup_cue.py login --root F:\projetos\exemplo
 ```
 
-Para atualizar serviço, pacote e cache de um projeto já instalado, construa a imagem e execute na raiz do Cue:
+Para atualizar uma instalação 0.3.0, abra o checkout da distribuição 0.3.1 do Cue e execute em PowerShell 7. Informe a raiz do projeto que já usa o plugin.
 
 ```powershell
-docker build --target service -t cue-service:local .
+$projeto = (Resolve-Path -LiteralPath (Read-Host 'Raiz Git do projeto com Cue')).Path
+docker build --target service -t cue-service:0.3.1 .
 $cueDesktop = Join-Path (Get-AppxPackage OpenAI.Codex).InstallLocation 'app\resources\codex.exe'
-python -B setup_cue.py upgrade --root F:\projetos\exemplo --codex $cueDesktop
+python -B setup_cue.py upgrade --root "$projeto" --service-image cue-service:0.3.1 --codex "$cueDesktop"
 ```
+
+Depois do upgrade, abra um chat Local novo na raiz do projeto e chame o `info` nativo do Cue. Confira o projeto, o caminho de `loaded_package` e os campos `bridge_version` e `service_version`. Ambos devem mostrar `0.3.1`.
 
 A atualização aguarda uma nova tentativa se encontrar tarefa ativa, patch em aplicação ou limpeza pendente. Ao trocar o serviço, o instalador mantém uma reserva de escrita no SQLite até o serviço anterior parar. O volume de estado, a fila, as propostas e o perfil autenticado continuam vinculados ao mesmo projeto. O serviço substituído fica parado e identificado por `cue-rollback-<projeto>-<id>`. Para instalar uma imagem já aceita por ID, use `--service-image sha256:…`.
 
@@ -65,7 +68,11 @@ PDFs com camada de texto são extraídos em um contêiner temporário sem rede, 
 
 O serviço registra o ouvinte antes de consultar o estado persistido e o desperta quando a tarefa termina ou precisa de aprovação. A espera do serviço dura até 15 minutos. Um cliente pode impor prazo menor ou acordar o executor intermediário. Quando a conexão se perde, a mesma chave de `consult` ou o ID em `await_result` permite retomar. Fechar o app preserva a tarefa no serviço; a entrega ao chat exige uma conexão do host.
 
-Em `access: "project"` (padrão), o Antigravity pode descobrir nomes e ler texto por páginas ou PDFs por página física. A leitura registra a versão do arquivo e sua entrada no índice. As skills elegíveis em `.agents/skills/` e os plugins irmãos seguem as regras de leitura. Arquivos ignorados exigem uma referência concreta no pedido, em `references` ou no material já lido. O próprio Cue e as exclusões explícitas ficam fora do alcance. O serviço confere as versões lidas ao continuar e ao preparar edições ou a cópia de teste.
+Em `access: "project"` (padrão), a descoberta, a leitura e a evidência Git cobrem recursivamente `.agents/` e `.codex/` na raiz registrada. Isso inclui o catálogo `.agents/plugins/marketplace.json`, a ativação em `.codex/config.toml`, agentes, skills e novos subdiretórios. Essas árvores são de leitura. Continuam valendo as exclusões explícitas, os filtros de credenciais e a fronteira de links e montagens. Arquivos ignorados exigem uma referência concreta no pedido, em `references` ou no material já lido. Nas recusas de acesso, os eventos identificam a regra e o caminho relativo válido.
+
+Para revisar o próprio pacote instalado, cite o arquivo distribuído pelo caminho completo relativo à raiz, como `plugins/cue-antigravity/bridge.mts` ou `plugins/cue-antigravity/skills/investigar/SKILL.md`. O serviço reconhece os arquivos da distribuição da sua versão. O `binding.json` gerado pelo instalador é privado. O pacote fica fora da descoberta, dos diffs Git e das propostas de escrita. Para os plugins irmãos valem as regras normais do projeto.
+
+O Antigravity lê texto por trechos e PDFs por página física. A leitura registra a versão do arquivo e sua entrada no índice. O serviço confere as versões ao continuar e ao preparar edições ou a cópia de teste.
 
 Use `required_evidence: ["git"]`, `["test"]` ou `["git", "test"]` quando o pedido exigir essas verificações. Uma proposta alterada exige teste da versão final. O parecer compacto inclui modalidade, seleção do provedor, contagem de arquivos abertos, uso do Git, testes, códigos de saída e truncamento. Um teste que termina em falha registra seu código. Os logs, as diferenças e os caminhos ficam em `result`.
 
@@ -101,6 +108,13 @@ python -B -X utf8 acceptance/workspace_mount.py
 ```
 
 A suíte Docker cria seus próprios projetos, volumes e processos. A prova nativa usa o app-server do Desktop, o `agy` oficial e respostas de modelo em loopback. O teste exige que o chat receba uma mensagem final. O ensaio de junções cria links nativos do Windows, confirma que o marcador externo é alcançável na montagem e testa a fronteira no serviço.
+
+Para repetir o aceite da 0.3.1, use a distribuição e a imagem correspondentes à 0.3.0 como ponto de partida. O primeiro comando compara a fila e as respostas nativas de `info` antes e depois do upgrade em um perfil temporário do Desktop. O segundo exercita leitura, estados Git e recusas na montagem real.
+
+```powershell
+python -B -X utf8 acceptance/release_upgrade.py --codex "$cueDesktop" --baseline "$fontes030" --previous-image "$imagem030" --image cue-service:0.3.1
+python -B -X utf8 acceptance/workspace_mount.py --image cue-service:0.3.1
+```
 
 Para reproduzir a migração, guarde a distribuição 0.2.3 e o ID da imagem anterior antes do build. Passe-os ao verificador junto com a imagem candidata, preferencialmente pelo digest local. O verificador cria A, B e C em um único perfil temporário do Codex.
 

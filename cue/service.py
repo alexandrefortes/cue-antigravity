@@ -6,6 +6,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from . import __version__
 from .controller import Controller
 from .patches import patch_action
 from .store import Store, TERMINAL, dump
@@ -109,7 +110,7 @@ class Service:
             return await asyncio.to_thread(self.ctrl.models)
         if name == "info":
             return {"project": self.s.project, "root": self.ctrl.cfg["target"]["source"],
-                    "service_version": "0.3.0"}
+                    "service_version": __version__}
         if name in ("delegate", "consult"):
             if name == "consult":
                 receipt = self.s.submit({**args, "compact": True})

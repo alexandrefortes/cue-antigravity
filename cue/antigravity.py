@@ -1,6 +1,7 @@
 """ACP v1 stdio adapter. Only matching, completed prompt turns can publish text."""
 import asyncio
 import json
+from . import __version__
 
 
 class InvalidAction(ValueError):
@@ -111,7 +112,7 @@ class Antigravity:
             {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
-                "clientInfo": {"name": "cue", "version": "0.3.0"},
+                "clientInfo": {"name": "cue", "version": __version__},
             },
         )
         if init.get("protocolVersion") != 1:

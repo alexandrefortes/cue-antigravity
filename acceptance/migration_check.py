@@ -164,7 +164,8 @@ def check(binary, legacy, previous_image, image):
                 assert client.call("delegate", **{**req,"access":"project","adapter":"cue-antigravity"})["task"] == hist
             finally:
                 client.close()
-            print("PASS 0.2.3 -> 0.3.0:", json.dumps(verify(binary, root, receipt["ids"], profile)), flush=True)
+            verified = verify(binary, root, receipt["ids"], profile)
+            print(f"PASS 0.2.3 -> {verified['version']}:", json.dumps(verified), flush=True)
         print("PASS control:", json.dumps(verify(binary, control, None, profile)), flush=True)
         print("PASS both queues use one profile and distinct target.py results; proposal, tables, mounts and index preserved", flush=True)
         old_client = Client(a, scratch/"old-bridge")

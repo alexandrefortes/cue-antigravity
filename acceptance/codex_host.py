@@ -12,6 +12,7 @@ import time
 import uuid
 from contextlib import contextmanager, ExitStack
 import shutil
+import stat
 from http.server import ThreadingHTTPServer
 
 
@@ -25,9 +26,23 @@ def disposable_profile(parent):
         yield str(folder)
     finally:
         assert folder.parent == parent.resolve() and folder.name.startswith("cue-host-")
+
+        def clear_readonly(function, path, error):
+            # Git creates read-only pack/index files on Windows. Only change an
+            # ordinary file inside this generated profile, never a reparse point.
+            file = Path(path)
+            info = file.lstat()
+            attributes = getattr(info, "st_file_attributes", 0)
+            if (os.name == "nt" and stat.S_ISREG(info.st_mode) and file.resolve().is_relative_to(folder)
+                    and attributes & stat.FILE_ATTRIBUTE_READONLY and not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                file.chmod(info.st_mode | stat.S_IWRITE)
+                function(path)
+                return
+            raise error[1]
+
         for attempt in range(30):
             try:
-                shutil.rmtree(folder)
+                shutil.rmtree(folder, onerror=clear_readonly)
                 break
             except PermissionError:
                 if attempt == 29:

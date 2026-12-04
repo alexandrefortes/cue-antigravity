@@ -11,11 +11,19 @@ import threading
 import time
 
 
-@contextmanager
-def session(binary, root, profile=None):
+def desktop_env(profile=None, local_only=False):
     env = dict(os.environ)
     if profile:
         env["CODEX_HOME"] = str(profile)
+    if local_only:
+        env.update(GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file", GCM_INTERACTIVE="Never",
+                   HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="localhost,127.0.0.1")
+    return env
+
+
+@contextmanager
+def session(binary, root, profile=None, *, local_only=False):
+    env = desktop_env(profile, local_only)
     proc = subprocess.Popen([str(binary), "app-server", "--stdio"], cwd=root, env=env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, encoding="utf-8")
@@ -23,8 +31,9 @@ def session(binary, root, profile=None):
 
     def receive():
         try:
-            for line in proc.stdout:
-                replies.put(json.loads(line))
+            with proc.stdout:
+                for line in proc.stdout:
+                    replies.put(json.loads(line))
         finally:
             replies.put(None)
 
@@ -65,12 +74,11 @@ def session(binary, root, profile=None):
             proc.terminate()
             proc.wait(10)
         reader.join(5)
-        proc.stdout.close()
 
 
-def verify(binary, root, expected_ids=None, profile=None, neighbor=None):
+def verify(binary, root, expected_ids=None, profile=None, neighbor=None, expected_version=None, *, local_only=False):
     root = Path(root).resolve(strict=True)
-    with session(binary, root, profile) as call:
+    with session(binary, root, profile, local_only=local_only) as call:
         markets = call("plugin/list", {"cwds": [str(root)]})["marketplaces"]
         neighbor_record = None
         if neighbor:
@@ -134,9 +142,17 @@ def verify(binary, root, expected_ids=None, profile=None, neighbor=None):
                 market = json.loads(catalog.read_bytes())
                 if market["name"] == binding["marketplace"]:
                     matches.extend(p["source"]["path"] for p in market["plugins"] if p["name"] == binding["package"])
-        assert matches == ["./plugins/cue-antigravity"] and info["bridge_version"] == info["service_version"] == "0.3.0"
+        if expected_version is None:
+            release = Path(__file__).resolve().parents[1] / "plugin/plugin.json"
+            expected_version = json.loads(release.read_bytes())["version"]
+        versions = {"bridge": info["bridge_version"], "service": info["service_version"],
+                    "installed": json.loads((source / "plugin.json").read_bytes())["version"],
+                    "cache": loaded.name}
+        assert matches == ["./plugins/cue-antigravity"], matches
+        assert set(versions.values()) == {expected_version}, {"expected": expected_version, **versions}
         return {"root": str(root), "thread": tid, "ids": ids, "source": matches[0],
-                "cache": str(loaded), "sha256": hashes, "version": info["service_version"], "neighbor": neighbor}
+                "cache": str(loaded), "sha256": hashes, "version": expected_version,
+                "bridge_version": info["bridge_version"], "service_version": info["service_version"], "neighbor": neighbor}
 
 
 if __name__ == "__main__":
@@ -146,6 +162,8 @@ if __name__ == "__main__":
     parser.add_argument("--profile", type=Path)
     parser.add_argument("--expected-ids", type=Path, help="JSON array. Omit for a project without Cue.")
     parser.add_argument("--neighbor")
+    parser.add_argument("--expected-version", help="Version required from the installed package, its cache, and MCP info.")
     opts = parser.parse_args()
     ids = json.loads(opts.expected_ids.read_bytes()) if opts.expected_ids else None
-    print(json.dumps(verify(opts.codex, opts.root, ids, opts.profile, opts.neighbor), ensure_ascii=False))
+    print(json.dumps(verify(opts.codex, opts.root, ids, opts.profile, opts.neighbor, opts.expected_version),
+                     ensure_ascii=False))

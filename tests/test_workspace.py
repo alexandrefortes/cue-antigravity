@@ -53,7 +53,7 @@ class WorkspaceTest(unittest.TestCase):
         self.put("new.py", b"new")
         self.put("vendor/known.txt", b"ignored evidence")
         self.put("vendor/unknown.txt", b"unmentioned")
-        for name in ("private/x", ".agents/plugins/marketplace.json", "plugins/cue-antigravity/bridge.mts",
+        for name in ("private/x", "plugins/cue-antigravity/bridge.mts",
                      ".env.example", "cache/credentials.json", "config/secrets.yaml"):
             self.put(name, b"denied")
             with self.assertRaises(ValueError):
@@ -81,6 +81,101 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("vendor/known.txt", materialized["files"])
         self.assertNotIn("vendor/unknown.txt", materialized["files"])
         self.assertNotIn("git", materialized)
+
+    def test_project_agent_and_codex_files_are_visible_to_git_and_read_only(self):
+        tracked = [".agents/plugins/marketplace.json", ".codex/config.toml"]
+        untracked = [".agents/tools/nested/helper.py", ".codex/skills/nested/SKILL.md"]
+        for name in tracked:
+            self.put(name, ("staged " + name + "\n").encode())
+        self.git("add", "--", *tracked)
+        for name in tracked + untracked:
+            self.put(name, ("current " + name + "\n").encode())
+        index = (self.root / ".git/index").read_bytes()
+        self.assertEqual(sorted(tracked + untracked), self.view.discover())
+        evidence = self.view.git()
+        for name in tracked:
+            self.assertIn("AM " + name, evidence["status"])
+            self.assertIn("+staged " + name, evidence["staged"])
+            self.assertIn("+current " + name, evidence["unstaged"])
+        for name in untracked:
+            self.assertIn("?? " + name, evidence["status"])
+        for name in tracked + untracked:
+            with self.subTest(name=name):
+                self.assertEqual(("current " + name + "\n").encode(), base64.b64decode(self.view.read(name)[1]))
+                with self.assertRaises(ValueError):
+                    self.view.verify_write(name)
+        self.assertEqual(index, (self.root / ".git/index").read_bytes())
+
+    def test_only_referenced_distributed_files_can_be_opened_in_cue_package(self):
+        prefix = "plugins/cue-antigravity/"
+        distributed = [prefix + name for name in ("plugin.json", "mcp.json", "bridge.mts", "skills/investigar/SKILL.md")]
+        local = [prefix + name for name in ("binding.json", "custom.md", "skills/custom/SKILL.md")]
+        for name in distributed + local:
+            self.put(name, b"staged\n")
+        self.git("add", "--", *distributed, *local)
+        for name in distributed + local:
+            self.put(name, ("private worktree fixture " + name).encode())
+        names = self.view.discover()
+        git = self.view.git()
+        snapshot = self.view.materialize()
+        for name in distributed + local:
+            with self.subTest(name=name):
+                self.assertNotIn(name, names)
+                self.assertNotIn(name, json.dumps(git))
+                self.assertNotIn(name, snapshot["files"])
+                self.assertNotIn(name, snapshot["index"])
+                with self.assertRaises(ValueError):
+                    self.view.read(name)
+        parent_reference = ProjectView(self.root, references=[prefix.rstrip("/")])
+        with self.assertRaises(ValueError):
+            parent_reference.read(distributed[0])
+        requested = ProjectView(self.root, references=distributed + local)
+        for name in distributed:
+            self.assertEqual(("private worktree fixture " + name).encode(), base64.b64decode(requested.read(name)[1]))
+        for name in local:
+            with self.assertRaises(ValueError):
+                requested.read(name)
+        for name in distributed + local:
+            with self.assertRaises(ValueError):
+                requested.verify_write(name)
+        self.assertEqual(set(distributed), set(requested.versions))
+        self.assertTrue(set(distributed).isdisjoint(requested.discover()))
+        self.assertNotIn(prefix, json.dumps(requested.git()))
+        snapshot = requested.materialize()
+        self.assertTrue(set(distributed).isdisjoint(snapshot["files"]))
+        self.assertTrue(set(distributed).isdisjoint(snapshot["index"]))
+        self.git("add", "--", distributed[0])
+        with self.assertRaises(WorkspaceChanged):
+            requested.materialize()
+
+    def test_project_metadata_and_distributed_files_obey_general_read_rules(self):
+        ignored = ".codex/generated/known.md"
+        excluded = ".agents/notes/restricted.md"
+        sensitive = ".agents/notes/provider.md"
+        credentials = ".codex/auth.json"
+        package_skill = "plugins/cue-antigravity/skills/investigar/SKILL.md"
+        self.put(".gitignore", b".codex/generated/\n")
+        secret = b"ghp_" + b"x" * 32
+        self.put(sensitive, secret)
+        self.put(ignored, b"referenced")
+        self.put(excluded, b"explicitly excluded")
+        self.put(credentials, b"reserved filename")
+        self.put(package_skill, secret)
+        paths = [ignored, excluded, sensitive, credentials, package_skill]
+        view = ProjectView(self.root, excluded=[excluded])
+        self.assertTrue({ignored, excluded, credentials, package_skill}.isdisjoint(view.discover()))
+        for name in paths:
+            with self.assertRaises(ValueError):
+                view.read(name)
+        view = ProjectView(self.root, excluded=[excluded], references=paths)
+        self.assertEqual(b"referenced", base64.b64decode(view.read(ignored)[1]))
+        for name in paths[1:]:
+            with self.assertRaises(ValueError):
+                view.read(name)
+        self.put(package_skill, b"ordinary skill")
+        with self.assertRaises(ValueError):
+            ProjectView(self.root, excluded=[package_skill], references=[package_skill]).read(package_skill)
+        self.assertNotIn(secret.decode(), json.dumps(view.git()))
 
     def test_changed_worktree_or_index_refuses_materialization_and_continuation(self):
         self.put("readme", b"original")
@@ -120,6 +215,30 @@ class WorkspaceTest(unittest.TestCase):
         evidence = self.view.git()
         self.assertNotIn(secret.decode(), json.dumps(evidence))
         self.assertIn("omitido", evidence["unstaged"])
+
+    def test_git_omits_hunks_from_sensitive_config_history_but_keeps_clean_changes(self):
+        config = ".codex/config.toml"
+        clean = ".agents/plugins/marketplace.json"
+        header = b"-----BEGIN PRIVATE KEY-----"
+        before = header + b"\n" + b"filler line\n" * 12
+        self.put(config, before + b"PRIVATE_HISTORY_A\n")
+        self.put(clean, b"original\n")
+        self.git("add", "--", config, clean)
+        self.git("-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "-qm", "fixture")
+        self.put(config, before + b"PRIVATE_HISTORY_B\n")
+        self.put(clean, b"CLEAN_STAGED\n")
+        self.git("add", "--", config, clean)
+        self.put(config, b"safe current configuration\n")
+        self.put(clean, b"CLEAN_WORKTREE\n")
+
+        raw = self.git("diff", "--cached", "--", config)
+        self.assertIn(b"PRIVATE_HISTORY_B", raw)
+        self.assertNotIn(header, raw)
+        evidence = self.view.git()
+        self.assertNotIn("PRIVATE_HISTORY", json.dumps(evidence))
+        self.assertNotIn(header.decode(), json.dumps(evidence))
+        self.assertIn("+CLEAN_STAGED", evidence["staged"])
+        self.assertIn("+CLEAN_WORKTREE", evidence["unstaged"])
 
     def test_pagination_including_single_long_line(self):
         source = ("x" * 140000 + "\n" + "tail" * 12000).encode()
@@ -175,7 +294,26 @@ class WorkspaceTest(unittest.TestCase):
         outside = self.root.parent / "external"
         outside.mkdir()
         (outside / "marker").write_bytes(b"outside")
-        linked = self.root / "jump"
+        self.create_directory_link("jump", outside)
+        self.create_directory_link(".codex/jump", outside)
+        self.create_directory_link("plugins/cue-antigravity/skills/investigar", outside)
+        (outside / "SKILL.md").write_bytes(b"outside distribution")
+        names = ["jump/marker", ".codex/jump/marker", "plugins/cue-antigravity/skills/investigar/SKILL.md"]
+        view = ProjectView(self.root, references=names)
+        for name in names:
+            self.assertNotIn(name, view.discover())
+            self.assertNotIn(name, view.materialize()["files"])
+            for op in (view.read, view.verify_write):
+                with self.assertRaises(ValueError):
+                    op(name)
+        store, tid, pid = self.store_proposal("jump/marker", None, b"changed")
+        with self.assertRaises(ValueError):
+            patch_action(store, self.root, tid, pid, "apply")
+        self.assertEqual(b"outside", (outside / "marker").read_bytes())
+
+    def create_directory_link(self, name, outside):
+        linked = self.root / name
+        linked.parent.mkdir(parents=True, exist_ok=True)
         if os.name == "nt":
             subprocess.run(["powershell.exe", "-NoProfile", "-Command",
                 "New-Item -ItemType Junction -Path $env:CUE_TEST_JUNCTION -Target $env:CUE_TEST_TARGET | Out-Null"],
@@ -183,15 +321,6 @@ class WorkspaceTest(unittest.TestCase):
             self.addCleanup(os.rmdir, linked)
         else:
             linked.symlink_to(outside, target_is_directory=True)
-        self.assertNotIn("jump/marker", self.view.discover())
-        self.assertNotIn("jump/marker", self.view.materialize()["files"])
-        for op in (self.view.read, self.view.verify_write):
-            with self.assertRaises(ValueError):
-                op("jump/marker")
-        store, tid, pid = self.store_proposal("jump/marker", None, b"changed")
-        with self.assertRaises(ValueError):
-            patch_action(store, self.root, tid, pid, "apply")
-        self.assertEqual(b"outside", (outside / "marker").read_bytes())
 
 
 if __name__ == "__main__":

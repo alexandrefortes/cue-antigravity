@@ -5,6 +5,7 @@ COPY --from=dockerclient /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /opt/cue
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY cue ./cue
+COPY plugin ./plugin
 ENTRYPOINT ["python", "-m", "cue.service"]
 FROM debian:bookworm-slim AS provider
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils libstdc++6 && rm -rf /var/lib/apt/lists/*

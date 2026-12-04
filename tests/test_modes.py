@@ -141,6 +141,89 @@ class AccessModes(unittest.IsolatedAsyncioTestCase):
     def transcript(self, task):
         return (self.profile / (task + ".jsonl")).read_text(encoding="utf8")
 
+    def action_results(self, task):
+        results = []
+        for record in self.transcript(task).splitlines():
+            direction, message = json.loads(record)
+            if direction == "in" and message.get("method") == "session/prompt":
+                text = message["params"]["prompt"][0]["text"]
+                if text.startswith("{"):
+                    results.append(json.loads(text)["result"])
+        return results
+
+    async def test_acp_opens_distributed_skill_only_after_reading_concrete_reference(self):
+        reference = ".agents/playbooks/review.md"
+        skill = "plugins/cue-antigravity/skills/investigar/SKILL.md"
+        marker = "DISTRIBUTION_" + uuid.uuid4().hex
+        for name, content in ((reference, "See " + skill), (skill, marker)):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        receipt = await self.consult([{"action": "list"}, {"action": "read", "path": skill},
+                                      {"action": "read", "path": reference}, {"action": "read", "path": skill},
+                                      {"action": "git"}, {"action": "test"}, self.final()])
+        self.assertEqual("completed", receipt["state"], receipt)
+        listing, denied, source, opened, git, _ = self.action_results(receipt["task"])
+        self.assertIn(reference, listing["paths"])
+        self.assertNotIn(skill, listing["paths"])
+        self.assertIn("denied", denied)
+        self.assertIn(skill, source["text"])
+        self.assertIn(marker, opened["text"])
+        self.assertNotIn(skill, dump(git))
+        self.assertNotIn(marker, dump(git))
+        self.assertNotIn(skill, self.ctrl.copies[0])
+        self.assertEqual(2, receipt["files_opened"])
+
+    async def test_project_path_denials_explain_the_rule_on_acp_and_in_events(self):
+        config = ".codex/config.toml"
+        marketplace = ".agents/plugins/marketplace.json"
+        excluded = ".agents/internal/report.md"
+        sensitive = ".codex/notes.md"
+        credentials = ".codex/auth.json"
+        binding = "plugins/cue-antigravity/binding.json"
+        bridge = "plugins/cue-antigravity/bridge.mts"
+        self.ctrl.cfg["excluded_paths"] = [excluded]
+        private_marker = "BLOCKED_FILE_CONTENT_" + uuid.uuid4().hex
+        invalid = "../OUTSIDE_" + uuid.uuid4().hex
+        for name in (config, marketplace, excluded, sensitive, credentials, binding, bridge):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(private_marker if name != sensitive else private_marker + " ghp_" + "x" * 32)
+        write_marker = "PROPOSED_TEXT_" + uuid.uuid4().hex
+        commands = [{"action": "write", "path": config, "text": write_marker},
+                    {"action": "delete", "path": marketplace},
+                    {"action": "read", "path": excluded},
+                    {"action": "read", "path": sensitive},
+                    {"action": "read", "path": credentials},
+                    {"action": "read", "path": binding},
+                    {"action": "read", "path": bridge}]
+        invalid_read = {"action": "read", "path": invalid}
+        receipt = await self.consult([*commands, invalid_read, self.final()], scope="propose", references=[binding])
+        self.assertEqual("completed", receipt["state"], receipt)
+        self.assertEqual(0, receipt["files_opened"])
+        self.assertNotIn("proposal", receipt)
+        wire_results = self.action_results(receipt["task"])
+        events = [json.loads(row[0]) for row in self.store.db.execute(
+            "SELECT detail FROM events WHERE task=? ORDER BY seq", (receipt["task"],))]
+        denials = [event for event in events if "denied" in event]
+        self.assertEqual(len(commands) + 1, len(wire_results))
+        self.assertEqual(len(commands) + 1, len(denials))
+        rules = ("somente leitura", "somente leitura", "exclusão", "sensível",
+                 "credenciais", "binding", "referência")
+        for cmd, result, event, rule in zip(commands, wire_results, denials, rules):
+            with self.subTest(action=cmd["action"], path=cmd["path"]):
+                self.assertEqual(cmd["path"], event["path"])
+                self.assertIn(cmd["path"], json.dumps(result))
+                self.assertIn(rule, result["denied"].lower())
+                self.assertEqual(result["denied"], event["denied"])
+        self.assertIn("relativo inválido", wire_results[-1]["denied"])
+        for record in wire_results, events, receipt:
+            serialized = json.dumps(record)
+            self.assertNotIn(private_marker, serialized)
+            self.assertNotIn(write_marker, serialized)
+            self.assertNotIn(invalid, serialized)
+            self.assertNotIn(self.root.as_posix(), serialized.replace("\\\\", "/"))
+
     async def test_acp_textual_session_and_reply_deny_every_project_action(self):
         project = await self.consult(
             [self.final(), {"action": "git"}, self.final(), {"action": "test"}, self.final()],

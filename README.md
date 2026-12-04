@@ -55,6 +55,17 @@ Open the target root as a trusted project and start a **new Local chat**. Ask â€
 
 Check the tool calls in the chat. The project identity in `info` should match `plugins/cue-antigravity/binding.json` in the target root. The loaded package can be in the Desktop cache. A fresh project's queue can be empty. On an existing installation, compare the task IDs with the ones recorded before installation. If the host blocks a call, report that verification as pending.
 
+## Upgrade from 0.3.0
+
+From the Cue 0.3.1 checkout, build the service image and upgrade the target project. Use the `$ProjectRoot` and `$CueDesktop` values from the installation steps above.
+
+```powershell
+docker build --target service -t cue-service:0.3.1 .
+python -B setup_cue.py upgrade --root "$ProjectRoot" --service-image cue-service:0.3.1 --codex "$CueDesktop"
+```
+
+In a new Local chat, call `info` and check that both `bridge_version` and `service_version` report `0.3.1`.
+
 ## Docker security
 
 **The Cue service is trusted infrastructure.** It mounts the registered Git root read-write at `/workspace`, its project state volume at `/state`, and the Docker engine socket at `/var/run/docker.sock`. That socket gives the controller authority to create containers and mount host files. Install a copy of Cue you trust on a machine and Docker engine you control.
@@ -66,5 +77,7 @@ Check the tool calls in the chat. The project identity in `info` should match `p
 | Patch application | Proposed edits stay in the isolated copy until an authorized `patch apply` call. Cue requires a test run of the final proposed version and records the exit code. Before writing, the service checks the affected files and Git index entries. It reports conflicts and keeps the proposal for review. |
 
 Use `--exclude-path` during installation for private material that should stay out of project evidence and test copies. Cue filters known credential paths and patterns. Review what your own tests print and what secrets your project image contains. The [Docker integration checks](acceptance/docker_check.py) and [Windows link and junction checks](acceptance/workspace_mount.py) show how the isolation is tested.
+
+In project mode, the reviewer can discover, read and inspect Git changes throughout the checkout's root `.agents/` and `.codex/` directories. Both are read-only to proposals. Credential filters, explicit exclusions and checkout boundaries still apply. Ignored files need a concrete reference. To review Cue itself, supply the exact path of a distributed file such as `plugins/cue-antigravity/plugin.json`. The generated `binding.json` stays private.
 
 For migration, upgrade, uninstall and approval procedures, see the [operations guide in Portuguese](OPERACAO.md). The [test suite](tests/) and [acceptance scripts](acceptance/) are available alongside the installer.

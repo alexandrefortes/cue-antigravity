@@ -9,13 +9,14 @@ import stat
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 MAX_FILE = 2 * 1024 * 1024
 MAX_TREE = 48 * 1024 * 1024
 MAX_PATHS = 12000
 RESERVED = {
-    ".git", ".codex", ".cue", ".cue-plugin", ".ssh", ".aws", ".gnupg", ".npmrc",
+    ".ssh", ".aws", ".gnupg", ".npmrc",
     ".netrc", ".pypirc", ".docker", ".gemini", ".env", ".kube", ".azure", ".gcloud",
     "credentials.json", "application_default_credentials.json",
     ".git-credentials", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".secrets",
@@ -30,42 +31,104 @@ class WorkspaceChanged(ValueError):
     """A recorded input no longer matches the workspace."""
 
 
-def _eligible(name, excluded):
-    if not isinstance(name, str) or not 0 < len(name) <= 1024:
-        return False
-    folded = name.casefold()
-    for path in ("plugins/cue-antigravity", ".config/gcloud", *excluded):
-        if folded == path.casefold() or folded.startswith(path.casefold() + "/"):
-            return False
-    return all(
+CUE_PACKAGE = "plugins/cue-antigravity"
+HOST_TREES = {".agents", ".codex"}
+
+
+def valid_relative_path(name):
+    """Validate portable path syntax before using a path or including it in a diagnostic."""
+    return isinstance(name, str) and 0 < len(name) <= 1024 and all(
         part and part not in (".", "..") and not part.endswith((" ", "."))
-        and not re.search(r'[\\:<>"|?*\x00-\x1f]', part)
-        and part not in RESERVED
-        and not part.startswith((".env.", ".cue-", "credentials.", "secrets.", "terraform.tfstate"))
-        and not part.endswith((".pem", ".p12", ".pfx", ".key", ".tfstate", ".sqlite", ".sqlite3"))
-        and not re.fullmatch(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", part)
+        and not re.search(r'[\\:<>"|?*\x00-\x1f\x7f-\x9f\ud800-\udfff]', part)
+        and not re.fullmatch(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", part, re.I)
         and not re.fullmatch(r"[^.]{1,6}~\d+(?:\..*)?", part)
-        for part in folded.split("/")
+        for part in name.split("/")
     )
 
 
+def _under(name, directory):
+    return name == directory or name.startswith(directory + "/")
+
+
+def _own_package(name):
+    return isinstance(name, str) and _under(name.casefold(), CUE_PACKAGE)
+
+
+@lru_cache(maxsize=1)
+def _release_paths():
+    # The installer and service ship this directory. Never inventory the copy in
+    # the registered checkout to decide which files it may disclose.
+    release = Path(__file__).resolve().parents[1] / "plugin"
+    return frozenset(
+        f"{CUE_PACKAGE}/{path.relative_to(release).as_posix()}"
+        for path in release.rglob("*")
+        if path.is_file() and not is_link(path.lstat()) and path.name.casefold() != "binding.json"
+    )
+
+
+def _scope_rule(name, excluded, *, write=False, reference=False):
+    if not valid_relative_path(name):
+        return "caminho relativo inválido"
+    folded = name.casefold()
+    parts = folded.split("/")
+    if any(_under(folded, path.casefold()) for path in excluded):
+        return "exclusão explícita do projeto"
+    if _under(folded, ".config/gcloud") or any(
+        part in RESERVED or part.startswith((".env.", "credentials.", "secrets.", "terraform.tfstate"))
+        or part.endswith((".pem", ".p12", ".pfx", ".key", ".tfstate", ".sqlite", ".sqlite3"))
+        for part in parts
+    ):
+        return "caminho reservado para credenciais ou dados sensíveis"
+    if any(part in (".git", ".cue") or part.startswith(".cue-") for part in parts):
+        return "metadados internos protegidos do Git ou Cue"
+    if parts[0] not in HOST_TREES and HOST_TREES.intersection(parts):
+        return "árvore de configuração fora da raiz autorizada"
+    if _under(folded, CUE_PACKAGE):
+        if "binding.json" in parts[2:]:
+            return "binding privado da instalação"
+        if write:
+            return "pacote instalado do Cue é somente leitura"
+        if not reference:
+            return "distribuição do Cue exige referência concreta"
+        if name not in _release_paths():
+            return "arquivo fora da distribuição do Cue"
+    if write and (parts[0] in HOST_TREES or any(
+        part in (".claude-plugin", ".codex-plugin", ".mcp.json") for part in parts
+    )):
+        return "configuração do host é somente leitura"
+    return None
+
+
+def _denied(name, rule):
+    if valid_relative_path(name):
+        return ValueError(f"Caminho fora do escopo: {clean_text(name)} ({rule})")
+    return ValueError(f"Caminho fora do escopo ({rule})")
+
+
+def _require_readable(name, excluded=(), *, reference=False):
+    rule = _scope_rule(name, excluded, reference=reference)
+    if rule:
+        raise _denied(name, rule)
+
+
+def require_writable(name, excluded=()):
+    """Enforce the same write policy on new edits and persisted proposals."""
+    rule = _scope_rule(name, excluded, write=True)
+    if rule:
+        raise _denied(name, rule)
+
+
 def readable(name, excluded=()):
-    if not _eligible(name, excluded):
-        return False
-    parts = name.casefold().split("/")
-    return ".agents" not in parts or (parts[:2] == [".agents", "skills"] and ".agents" not in parts[2:])
+    """Eligible for normal project reads, discovery, Git and test archives."""
+    return _scope_rule(name, excluded) is None
 
 
 def discoverable(name, excluded=()):
-    # .agents itself can be traversed to reach shareable skill sources.
-    return readable(name, excluded) or (name.casefold() == ".agents" and _eligible(name, excluded))
+    return readable(name, excluded)
 
 
 def writable(name, excluded=()):
-    if not readable(name, excluded):
-        return False
-    parts = name.casefold().split("/")
-    return not any(p in (".agents", ".claude-plugin", ".codex-plugin", ".mcp.json") for p in parts)
+    return _scope_rule(name, excluded, write=True) is None
 
 
 # Existing callers used this predicate to authorize mutations.
@@ -103,36 +166,39 @@ def _bounded_path(root, name):
         except FileNotFoundError:
             continue
         if is_link(st) or (path != root and path.is_mount()):
-            raise ValueError("Link ou montagem fora do escopo: " + name)
+            raise _denied(name, "link ou montagem fora do escopo")
         if i != len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-            raise ValueError("Diretório fora do escopo: " + name)
+            raise _denied(name, "componente do caminho não é diretório")
     return path
 
 
-def child(root, name):
-    if not readable(name):
-        raise ValueError("Caminho fora do escopo")
+def child(root, name, *, reference=False):
+    _require_readable(name, reference=reference)
     return _bounded_path(root, name)
 
 
-def entry(root, name):
-    path = child(root, name)
+def entry(root, name, *, reference=False):
+    path = child(root, name, reference=reference)
     try:
         st = path.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE:
-        raise ValueError("Tipo ou tamanho sem suporte: " + name)
+    if not stat.S_ISREG(st.st_mode):
+        raise _denied(name, "tipo de arquivo sem suporte")
+    if st.st_size > MAX_FILE:
+        raise _denied(name, "tamanho acima do limite")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         opened = os.fstat(stream.fileno())
         if not os.path.samestat(st, opened):
             raise WorkspaceChanged("O arquivo mudou durante a leitura: " + name)
         data = stream.read(MAX_FILE + 1)
-    if len(data) > MAX_FILE or sensitive(data):
-        raise ValueError("Arquivo sensível ou acima do limite: " + name)
+    if len(data) > MAX_FILE:
+        raise _denied(name, "tamanho acima do limite")
+    if sensitive(data):
+        raise _denied(name, "conteúdo sensível")
     # A replaced ancestor or file must also be detected before returning the data.
-    if not os.path.samestat(opened, child(root, name).stat()):
+    if not os.path.samestat(opened, child(root, name, reference=reference).stat()):
         raise WorkspaceChanged("O arquivo mudou durante a leitura: " + name)
     return [0o755 if opened.st_mode & 0o111 else 0o644, base64.b64encode(data).decode()]
 
@@ -214,14 +280,14 @@ def _git(root, *, history=False, work_tree=None):
         yield git
 
 
-def _index(git, excluded, names=None):
+def _index(git, excluded, names=None, *, references=()):
     args = ["ls-files", "--stage", "-z"]
     if names is not None:
         args += ["--", *(":(literal)" + n for n in names)]
     result = {}
     for line in _strings(git(*args)):
         record, name = line.split("\t", 1)
-        if readable(name, excluded):
+        if _scope_rule(name, excluded, reference=name in references) is None:
             result[name] = record
     return result
 
@@ -318,8 +384,7 @@ def _collect(root, excluded, versions=()):
     files, unavailable = {}, {}
     size = 0
     for name in sorted(set(names) | set(index) | set(versions)):
-        if not readable(name, excluded):
-            raise ValueError("Caminho fora do escopo")
+        _require_readable(name, excluded)
         if _unsupported(index.get(name)):
             unavailable[name] = "Tipo ou estágio do índice sem suporte"
             continue
@@ -327,8 +392,11 @@ def _collect(root, excluded, versions=()):
             item = entry(root, name)
         except WorkspaceChanged:
             raise
-        except (OSError, ValueError) as exc:
+        except ValueError as exc:
             unavailable[name] = str(exc)
+            continue
+        except OSError:
+            unavailable[name] = str(_denied(name, "arquivo inacessível no sistema de arquivos"))
             continue
         if item is not None:
             size += len(item[1])
@@ -352,15 +420,83 @@ def _git_evidence(root, excluded, snapshot):
             return _filtered_diff(git, excluded, snapshot)
 
 
+def _hidden_history(git, candidates, records, changed):
+    objects = {}
+    hidden = set()
+    for name in candidates & changed:
+        for record in records:
+            if name not in record:
+                continue
+            mode, oid = record[name]
+            if mode not in ("100644", "100755"):
+                hidden.add(name)
+            else:
+                objects.setdefault(oid, []).append(name)
+    if not objects:
+        return hidden
+    def inspect_batch(batch):
+        raw = git("cat-file", "--batch", data=b"".join(oid + b"\n" for oid, _ in batch))
+        offset = 0
+        for oid, size in batch:
+            header = oid + b" blob " + str(size).encode() + b"\n"
+            if not raw.startswith(header, offset):
+                raise ValueError("O objeto Git mudou durante a conferência do histórico")
+            start = offset + len(header)
+            end = start + size
+            if raw[end:end + 1] != b"\n":
+                raise ValueError("Objeto Git incompleto")
+            # A diff hunk can contain the interior of a key without its header.
+            if sensitive(memoryview(raw)[start:end]):
+                hidden.update(objects[oid.decode()])
+            offset = end + 1
+    metadata = git("cat-file", "--batch-check", data="".join(oid + "\n" for oid in objects).encode())
+    batch = []
+    total = 0
+    for row in metadata.splitlines():
+        fields = row.split()
+        if len(fields) != 3 or fields[1] != b"blob" or int(fields[2]) > MAX_FILE:
+            hidden.update(objects[fields[0].decode()])
+            continue
+        oid, size = fields[0], int(fields[2])
+        if batch and (total + size > 4 * MAX_FILE or len(batch) >= 512):
+            inspect_batch(batch)
+            batch = []
+            total = 0
+        batch.append((oid, size))
+        total += size
+    if batch:
+        inspect_batch(batch)
+    return hidden
+
+
 def _filtered_diff(git, excluded, snapshot):
     head = git("rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)).strip().decode() or None
-    old = list(_strings(git("ls-tree", "-rz", "--name-only", head))) if head else []
-    names = set(snapshot["files"]) | set(_strings(git("ls-files", "-z"))) | set(old)
+    old = {}
+    if head:
+        for row in _strings(git("ls-tree", "-rz", head)):
+            record, name = row.split("\t", 1)
+            mode, _, oid = record.split()
+            old[name] = (mode, oid)
+    staged = {}
+    for row in _strings(git("ls-files", "--stage", "-z")):
+        record, name = row.split("\t", 1)
+        mode, oid, stage = record.split()
+        staged[name] = (mode if stage == "0" else "conflict", oid)
+    names = set(snapshot["files"]) | staged.keys() | old.keys()
     # A literal pathspec naming a former file could also select descendants
     # after a file/directory transition. Include only exact leaf names.
     directories = {str(p) for name in names for p in PurePosixPath(name).parents}
-    paths = sorted(n for n in names - directories if readable(n, excluded) and n not in snapshot["unavailable"])
+    candidates = {n for n in names - directories if readable(n, excluded) and n not in snapshot["unavailable"]}
+    changed = {
+        key: set(_strings(git("diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", *options)))
+        for key, options in (("staged", ["--cached"]), ("unstaged", []))
+    }
+    hidden = _hidden_history(git, candidates, (old, staged), changed["staged"] | changed["unstaged"])
+    paths = sorted(candidates - hidden)
     evidence = {"head": head, "status": "", "staged": "", "unstaged": "", "truncated": False}
+    for key, names in changed.items():
+        if hidden.intersection(names):
+            evidence[key] = "[Diff omitido para arquivos com histórico sensível, tipo ou tamanho sem suporte]\n"
     for i in range(0, len(paths), 80):
         group = [":(literal)" + p for p in paths[i : i + 80]]
         for key, args in (
@@ -417,18 +553,22 @@ class ProjectView:
             return _discover(self.root, self.excluded, git, _index(git, self.excluded))
 
     def _open(self, name, write):
-        predicate = writable if write else readable
-        if not predicate(name, self.excluded):
-            raise ValueError("Caminho fora do escopo")
-        child(self.root, name)
+        reference = _own_package(name) and valid_relative_path(name) and self._referenced(name)
+        if write:
+            require_writable(name, self.excluded)
+        else:
+            _require_readable(name, self.excluded, reference=reference)
+        child(self.root, name, reference=reference)
         with _git(self.root) as git:
-            index = _index(git, self.excluded, [name]).get(name)
+            index = _index(git, self.excluded, [name], references={name} if reference else ()).get(name)
             ignored = index is None and name in _ignored(git, [name])
         if _unsupported(index):
-            raise ValueError("Tipo ou estágio do índice sem suporte: " + name)
-        if ignored and (write or not self._referenced(name)):
-            raise ValueError("Arquivo ignorado requer referência concreta e permite somente leitura")
-        item = entry(self.root, name)
+            raise _denied(name, "tipo ou estágio do índice sem suporte")
+        if ignored and write:
+            raise _denied(name, "arquivo ignorado permite somente leitura")
+        if ignored and not (reference or self._referenced(name)):
+            raise _denied(name, "arquivo ignorado exige referência concreta")
+        item = entry(self.root, name, reference=reference)
         version = {"entry": digest(item), "index": index}
         if self.versions.get(name, version) != version:
             raise WorkspaceChanged("A versão registrada mudou: " + name)
@@ -443,30 +583,40 @@ class ProjectView:
     def verify_write(self, name):
         return self._open(name, True)
 
-    def verify(self):
-        if not self.versions:
+    def _verify_versions(self, versions):
+        if not versions:
             return
         with _git(self.root) as git:
-            index = _index(git, self.excluded)
-        for name, version in self.versions.items():
+            index = _index(git, self.excluded, references=versions)
+        for name, version in versions.items():
             try:
-                if not readable(name, self.excluded):
-                    raise ValueError("Caminho fora do escopo")
-                item = entry(self.root, name)
-            except (ValueError, OSError) as exc:
-                raise WorkspaceChanged("Arquivo registrado indisponível: " + name) from exc
+                # A prior successful direct read authorizes rechecking that version.
+                _require_readable(name, self.excluded, reference=True)
+                item = entry(self.root, name, reference=True)
+            except ValueError as exc:
+                raise WorkspaceChanged(str(exc)) from exc
+            except OSError as exc:
+                raise WorkspaceChanged("Arquivo registrado indisponível: " + clean_text(name)) from exc
             if {"entry": digest(item), "index": index.get(name)} != version:
-                raise WorkspaceChanged("A versão registrada mudou: " + name)
+                raise WorkspaceChanged("A versão registrada mudou: " + clean_text(name))
+
+    def verify(self):
+        self._verify_versions(self.versions)
 
     def materialize(self):
-        previous = _collect(self.root, self.excluded, self.versions)
+        # Even an explicitly opened distribution file is never sent to the test
+        # runner. Check its live bytes and index before releasing the final copy.
+        distribution = {n: v for n, v in self.versions.items() if _own_package(n)}
+        project = self.versions.keys() - distribution.keys()
+        previous = _collect(self.root, self.excluded, project)
         for _ in range(2):
-            current = _collect(self.root, self.excluded, self.versions)
+            current = _collect(self.root, self.excluded, project)
             if current == previous:
-                for name, version in self.versions.items():
+                for name in project:
                     observed = {"entry": digest(current["files"].get(name)), "index": current["index"].get(name)}
-                    if name in current["unavailable"] or version != observed:
-                        raise WorkspaceChanged("A versão registrada mudou: " + name)
+                    if name in current["unavailable"] or self.versions[name] != observed:
+                        raise WorkspaceChanged("A versão registrada mudou: " + clean_text(name))
+                self._verify_versions(distribution)
                 return current
             previous = current
         raise WorkspaceChanged("A base mudou durante a captura")

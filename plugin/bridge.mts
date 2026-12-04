@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 
 type Args = Record<string, unknown>;
+const bridgeVersion = "0.3.1";
 const binding = JSON.parse(readFileSync(new URL("./binding.json", import.meta.url), "utf8"));
 if (!/^[a-f0-9]{24}$/.test(binding.project)) throw Error("Vínculo do cue inválido");
 const canonical = (p: string) => {
@@ -23,7 +24,7 @@ const delegation = {adapter:{enum:["cue-antigravity"]},key:string,goal:string,
   access:{enum:["project","text_only"],description:"project abre fontes sob demanda. text_only usa apenas o texto enviado. Réplicas herdam o acesso."},
   required_evidence:{type:"array",items:{enum:["git","test"]},uniqueItems:true,
     description:"Exija git, test ou ambos quando o pedido precisar de verificação. Um teste com saída diferente de zero conta como executado."},
-  references:{type:"array",items:string,description:"Caminhos relativos concretos citados no pedido, inclusive arquivos ignorados pertinentes."},
+  references:{type:"array",items:string,description:"Caminhos relativos concretos para abrir arquivos ignorados elegíveis ou arquivos distribuídos do próprio Cue. .agents/ e .codex/ na raiz são descobertos recursivamente."},
   model:{type:"string",description:"Identificador do modelo do Antigravity, conforme models."},
   effort:{type:"string",description:"Nível de raciocínio oferecido para esse modelo."}};
 const required = ["key","goal","scope","expected"];
@@ -74,7 +75,7 @@ async function rpc(name:string,args:Args) {
   if (reply.error) throw Error(reply.error);
   if (name==="info") {
     if (reply.ok.project!==binding.project) throw Error("O serviço respondeu com outro projeto");
-    return {...reply.ok,bridge_version:"0.3.0",loaded_package:packageDir,package:binding.package,marketplace:binding.marketplace};
+    return {...reply.ok,bridge_version:bridgeVersion,loaded_package:packageDir,package:binding.package,marketplace:binding.marketplace};
   }
   return reply.ok;
 }
@@ -131,7 +132,7 @@ async function receive(m:any) {
       const versions = ["2025-11-25","2025-06-18","2025-03-26","2024-11-05"];
       const requested = m.params?.protocolVersion;
       result = {protocolVersion:versions.includes(requested)?requested:versions[0],capabilities:{tools:{}},
-                serverInfo:{name:"cue",version:"0.3.0"},
+                serverInfo:{name:"cue",version:bridgeVersion},
                 instructions:delegationPolicy + " Use consult uma vez e aguarde o retorno da chamada. Para modelo e esforço veja models. Para a fila use list com {}."};
     } else if (m.method==="ping") result={};
     else if (m.method==="tools/list") result = {tools:await projectMatches()?tools:[]};

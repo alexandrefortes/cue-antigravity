@@ -7,7 +7,7 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 from .store import dump
-from .workspace import child, conflicts, current_index, entry, is_link, writable, MAX_FILE
+from .workspace import child, conflicts, current_index, entry, is_link, require_writable, MAX_FILE
 
 
 def saved_entry(p):
@@ -145,8 +145,8 @@ def patch_action(store, root, task, pid, action, excluded=(), full=False):
     if state != ("pending" if action == "apply" else "interrupted"):
         return {"id": pid, "state": state, "journal": journal}
     original_index = json.loads(row["indices"])
-    if any(not writable(n, excluded) for n in delta):
-        raise ValueError("A proposta contém caminho fora do escopo atual")
+    for name in delta:
+        require_writable(name, excluded)
     idx = current_index(root, excluded)
     bad = [n for n in delta if idx.get(n) != original_index.get(n)]
     todo = {n: c for n, c in delta.items() if n not in journal["done"] and n != journal["current"]}

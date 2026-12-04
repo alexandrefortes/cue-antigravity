@@ -1,5 +1,8 @@
 *
 !cue/
 !cue/**/*.py
+!plugin/
+!plugin/**
+plugin/binding.json
 !provider/
 !provider/settings.json

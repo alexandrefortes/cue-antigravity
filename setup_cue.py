@@ -8,10 +8,11 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from cue import __version__
 from cue.installation import (install_lock, install_package, install_package_locked,
                               locate, uninstall_package_locked)
 from cue.names import container_name
-from cue.workspace import allowed
+from cue.workspace import valid_relative_path
 
 SOURCE = Path(__file__).resolve().parent
 
@@ -69,7 +70,7 @@ def reconcile(binary, root):
             raise ValueError("O app-server encerrou durante a reconciliação")
 
         try:
-            call(1, "initialize", {"clientInfo": {"name": "cue-installer", "version": "0.3.0"},
+            call(1, "initialize", {"clientInfo": {"name": "cue-installer", "version": __version__},
                                    "capabilities": {"experimentalApi": True}})
             send({"method": "initialized", "params": {}})
             call(2, "plugin/list", {"cwds": [str(root)]})
@@ -219,7 +220,8 @@ def stop_idle(info, project):
 
 def require_policy(image):
     docker("run", "--rm", "--read-only", "--network", "none", "--entrypoint", "python", image, "-B", "-c",
-           "from cue.workspace import allowed; "
+           "import cue; from cue.workspace import allowed; "
+           f"assert getattr(cue, '__version__', None) == {__version__!r}, 'reconstrua a imagem do Cue {__version__}'; "
            "assert not allowed('plugins/cue-antigravity/bridge.mts'), 'reconstrua a imagem do Cue'")
 
 
@@ -496,7 +498,7 @@ def main():
         provider=docker("image", "inspect", "--format", "{{.Id}}", "cue-antigravity:local"),
     )
     if args.exclude_path:
-        if not all(allowed(path) for path in args.exclude_path):
+        if not all(valid_relative_path(path) for path in args.exclude_path):
             raise ValueError("Use caminhos relativos literais com / em --exclude-path")
         cfg["excluded_paths"] = sorted(set(args.exclude_path))
     require_policy(args.service_image)

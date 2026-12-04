@@ -1,1 +1,3 @@
 """Project-bound task service."""
+
+__version__ = "0.3.1"
