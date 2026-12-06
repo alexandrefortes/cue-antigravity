@@ -74,7 +74,20 @@ def prepare(parent):
     (parent / "before.json").write_text(json.dumps(state(root), indent=2), encoding="utf-8")
 
 
-def run(binary, parent, profile, direct=False):
+def choose_model(models, family):
+    candidates = [item for item in models if "high" in item["efforts"]]
+    if family == "opus":
+        return next((item for item in candidates if "opus" in item["name"].lower() and "5.5" in item["name"]), None)
+    candidates = [item for item in candidates if item["model"].lower().startswith("gemini-")]
+    preferred = ("gemini-4-carbon", "gemini-4-neon", "gemini-3.1-pro")
+    for variant in preferred:
+        match = next((item for item in candidates if item["model"].lower().startswith(variant)), None)
+        if match is not None:
+            return match
+    return candidates[0] if candidates else None
+
+
+def run(binary, parent, profile, direct=False, family="opus"):
     root = parent / "repo"
     before = json.loads((parent / "before.json").read_text(encoding="utf-8"))
     if state(root) != before:
@@ -99,10 +112,10 @@ def run(binary, parent, profile, direct=False):
     (parent / "installation.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     if info["service_version"] != __version__ or info["bridge_version"] != __version__:
         raise ValueError("O Desktop ainda não carregou a atualização do Cue")
-    selection = next((item for item in models if "opus" in item["name"].lower()
-                      and "5.5" in item["name"] and "high" in item["efforts"]), None)
+    selection = choose_model(models, family)
     if not selection:
-        raise ValueError("O catálogo autenticado não anunciou Claude Opus 5.5 com esforço high")
+        model = "Claude Opus 5.5" if family == "opus" else "Gemini"
+        raise ValueError(f"O catálogo autenticado não anunciou {model} com esforço high")
     args = {"key": "live-native-" + uuid.uuid4().hex, "goal": GOAL,
             "expected": "Parecer conciso com evidências de arquivo e linha.", "scope": "investigate",
             "model": selection["model"], "effort": "high", "required_evidence": ["git"]}
@@ -138,6 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("--codex", type=Path)
     parser.add_argument("--profile", type=Path)
     parser.add_argument("--direct-mcp", action="store_true", help="Use the installed stdio bridge with MCP roots")
+    parser.add_argument("--model-family", choices=("opus", "gemini"), default="opus")
     options = parser.parse_args()
     parent = options.fixture.resolve()
     if not parent.is_relative_to(ROOT / ".cue-acceptance") or parent == ROOT / ".cue-acceptance":
@@ -147,4 +161,4 @@ if __name__ == "__main__":
     elif not options.codex and not (options.direct_mcp and options.profile):
         parser.error("Indique o binário do Desktop ou o perfil com --direct-mcp")
     else:
-        run(options.codex, parent, options.profile, options.direct_mcp)
+        run(options.codex, parent, options.profile, options.direct_mcp, options.model_family)
