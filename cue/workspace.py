@@ -1,4 +1,4 @@
-"""Read-only project access and bounded Git evidence from a private index."""
+"""Project path policy, private Git index access and legacy checkpoint validation."""
 import base64
 import hashlib
 import json
@@ -165,7 +165,7 @@ def _bounded_path(root, name):
             st = path.lstat()
         except FileNotFoundError:
             continue
-        if is_link(st) or (path != root and path.is_mount()):
+        if is_link(st) or (path != root and os.path.ismount(path)):
             raise _denied(name, "link ou montagem fora do escopo")
         if i != len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
             raise _denied(name, "componente do caminho não é diretório")
@@ -217,7 +217,7 @@ def _strings(raw):
 
 
 @contextmanager
-def _git(root, *, history=False, work_tree=None):
+def _git(root, *, history=False, work_tree=None, batch_reader=False):
     meta = _bounded_path(root, ".git")
     if not meta.is_dir():
         raise ValueError("Requer repositório Git com .git local")
@@ -225,8 +225,20 @@ def _git(root, *, history=False, work_tree=None):
         shadow = Path(directory) / "git"
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "SystemRoot", "TMP", "TEMP", "TMPDIR")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0",
-                   GIT_TERMINAL_PROMPT="0", GIT_ATTR_NOSYSTEM="1", LC_ALL="C")
-        subprocess.run(["git", "init", "-q", "--bare", str(shadow)], check=True, env=env)
+                   GIT_TERMINAL_PROMPT="0", GIT_ATTR_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1",
+                   GIT_NO_LAZY_FETCH="1", LC_ALL="C")
+        config = _bounded_path(meta, "config")
+        def config_value(key):
+            return subprocess.run(
+                ["git", "config", "--no-includes", "--file", str(config), "--get", key],
+                env=env, capture_output=True,
+            ).stdout.strip().decode("ascii", "ignore").lower()
+
+        object_format = config_value("extensions.objectformat")
+        if object_format not in ("", "sha1", "sha256"):
+            raise ValueError("Formato de objetos Git sem suporte")
+        subprocess.run(["git", "init", "-q", "--bare", "--object-format=" + (object_format or "sha1"),
+                        str(shadow)], check=True, env=env)
         if any(meta.glob("sharedindex.*")):
             raise ValueError("Índice Git dividido sem suporte")
         keys = ["index", "info/exclude"]
@@ -238,7 +250,7 @@ def _git(root, *, history=False, work_tree=None):
                 raise ValueError("Metadados Git externos")
             # Git reads these object files directly. Reject linked object stores.
             for path in objects.rglob("*"):
-                if is_link(path.lstat()) or path.is_mount():
+                if is_link(path.lstat()) or os.path.ismount(path):
                     raise ValueError("Objeto Git externo")
             env["GIT_OBJECT_DIRECTORY"] = str(objects)
             refs = _bounded_path(meta, "refs")
@@ -254,15 +266,13 @@ def _git(root, *, history=False, work_tree=None):
                 shutil.copyfile(source, target)
         env.update(GIT_DIR=str(shadow), GIT_WORK_TREE=str(work_tree or root))
         options = ["-c", "core.bare=false"]
-        config = _bounded_path(meta, "config")
         permitted = {"core.ignorecase": ("true", "false")}
         if history:
             permitted.update({"core.filemode": ("true", "false"), "core.autocrlf": ("true", "false", "input"),
                               "core.eol": ("lf", "crlf", "native")})
         # Only closed scalar values. Never load includes, filters or external diff drivers.
         for key, values in permitted.items():
-            setting = subprocess.run(["git", "config", "--no-includes", "--file", str(config), "--get", key],
-                                     env=env, capture_output=True).stdout.strip().decode("ascii", "ignore").lower()
+            setting = config_value(key)
             if setting in values:
                 options.extend(("-c", key + "=" + setting))
 
@@ -272,6 +282,9 @@ def _git(root, *, history=False, work_tree=None):
                 raise ValueError("Falha na consulta isolada ao Git: " + clean_text(result.stderr.decode(errors="replace"))[:300])
             return result.stdout
 
+        if batch_reader:
+            yield git, env, options
+            return
         if history:
             # The original index remains untouched. Discard the stat cache only in the private one.
             records = git("ls-files", "--stage", "-z")
@@ -363,7 +376,7 @@ def _discover(root, excluded, git, index):
                     continue
             for item, st in _directory_items(root, folder, excluded):
                 name = item.relative_to(root).as_posix()
-                if is_link(st) or item.is_mount():
+                if is_link(st) or os.path.ismount(item):
                     continue
                 if stat.S_ISDIR(st.st_mode):
                     dirs[name] = item
@@ -404,120 +417,6 @@ def _collect(root, excluded, versions=()):
                 raise ValueError("Snapshot excede o limite configurado")
             files[name] = item
     return {"files": files, "index": index, "unavailable": unavailable}
-
-
-def _git_evidence(root, excluded, snapshot):
-    # Diff only a private worktree. A directory or link swapped on the live mount
-    # cannot expose unapproved bytes between the path filter and Git's own reads.
-    with tempfile.TemporaryDirectory(prefix="cue-diff-") as directory:
-        tree = Path(directory)
-        for name, (mode, encoded) in snapshot["files"].items():
-            dest = tree / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(base64.b64decode(encoded))
-            dest.chmod(mode)
-        with _git(root, history=True, work_tree=tree) as git:
-            return _filtered_diff(git, excluded, snapshot)
-
-
-def _hidden_history(git, candidates, records, changed):
-    objects = {}
-    hidden = set()
-    for name in candidates & changed:
-        for record in records:
-            if name not in record:
-                continue
-            mode, oid = record[name]
-            if mode not in ("100644", "100755"):
-                hidden.add(name)
-            else:
-                objects.setdefault(oid, []).append(name)
-    if not objects:
-        return hidden
-    def inspect_batch(batch):
-        raw = git("cat-file", "--batch", data=b"".join(oid + b"\n" for oid, _ in batch))
-        offset = 0
-        for oid, size in batch:
-            header = oid + b" blob " + str(size).encode() + b"\n"
-            if not raw.startswith(header, offset):
-                raise ValueError("O objeto Git mudou durante a conferência do histórico")
-            start = offset + len(header)
-            end = start + size
-            if raw[end:end + 1] != b"\n":
-                raise ValueError("Objeto Git incompleto")
-            # A diff hunk can contain the interior of a key without its header.
-            if sensitive(memoryview(raw)[start:end]):
-                hidden.update(objects[oid.decode()])
-            offset = end + 1
-    metadata = git("cat-file", "--batch-check", data="".join(oid + "\n" for oid in objects).encode())
-    batch = []
-    total = 0
-    for row in metadata.splitlines():
-        fields = row.split()
-        if len(fields) != 3 or fields[1] != b"blob" or int(fields[2]) > MAX_FILE:
-            hidden.update(objects[fields[0].decode()])
-            continue
-        oid, size = fields[0], int(fields[2])
-        if batch and (total + size > 4 * MAX_FILE or len(batch) >= 512):
-            inspect_batch(batch)
-            batch = []
-            total = 0
-        batch.append((oid, size))
-        total += size
-    if batch:
-        inspect_batch(batch)
-    return hidden
-
-
-def _filtered_diff(git, excluded, snapshot):
-    head = git("rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)).strip().decode() or None
-    old = {}
-    if head:
-        for row in _strings(git("ls-tree", "-rz", head)):
-            record, name = row.split("\t", 1)
-            mode, _, oid = record.split()
-            old[name] = (mode, oid)
-    staged = {}
-    for row in _strings(git("ls-files", "--stage", "-z")):
-        record, name = row.split("\t", 1)
-        mode, oid, stage = record.split()
-        staged[name] = (mode if stage == "0" else "conflict", oid)
-    names = set(snapshot["files"]) | staged.keys() | old.keys()
-    # A literal pathspec naming a former file could also select descendants
-    # after a file/directory transition. Include only exact leaf names.
-    directories = {str(p) for name in names for p in PurePosixPath(name).parents}
-    candidates = {n for n in names - directories if readable(n, excluded) and n not in snapshot["unavailable"]}
-    changed = {
-        key: set(_strings(git("diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", *options)))
-        for key, options in (("staged", ["--cached"]), ("unstaged", []))
-    }
-    hidden = _hidden_history(git, candidates, (old, staged), changed["staged"] | changed["unstaged"])
-    paths = sorted(candidates - hidden)
-    evidence = {"head": head, "status": "", "staged": "", "unstaged": "", "truncated": False}
-    for key, names in changed.items():
-        if hidden.intersection(names):
-            evidence[key] = "[Diff omitido para arquivos com histórico sensível, tipo ou tamanho sem suporte]\n"
-    for i in range(0, len(paths), 80):
-        group = [":(literal)" + p for p in paths[i : i + 80]]
-        for key, args in (
-            ("status", ["status", "--short", "--no-renames", "--untracked-files=all"]),
-            ("staged", ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--cached"]),
-            ("unstaged", ["diff", "--no-renames", "--no-ext-diff", "--no-textconv"]),
-        ):
-            room = 64000 - len(evidence[key])
-            if not room:
-                evidence["truncated"] = True
-                continue
-            raw = git(*args, "--", *group)
-            # A deleted secret (or a staged blob) can be absent from the current files.
-            # Redacting a PEM header alone would leave its following lines exposed.
-            if sensitive(raw):
-                out = "[Diff omitido por conter dados sensíveis]\n"
-            else:
-                out = raw.decode(errors="replace")
-            evidence[key] += out[:room]
-            evidence["truncated"] |= len(out) > room
-    return evidence
 
 
 class ProjectView:
@@ -621,10 +520,6 @@ class ProjectView:
             previous = current
         raise WorkspaceChanged("A base mudou durante a captura")
 
-    def git(self):
-        return _git_evidence(self.root, self.excluded, _collect(self.root, self.excluded))
-
-
 def text_page(data, line=1, column=1):
     lines = data.decode(errors="replace").splitlines() or [""]
     if (type(line) is not int or type(column) is not int or not 1 <= line <= len(lines)
@@ -652,13 +547,11 @@ def text_page(data, line=1, column=1):
 
 def capture(root, excluded=()):
     snapshot = _collect(root, excluded)
-    snapshot["git"] = _git_evidence(root, excluded, snapshot)
     return snapshot
 
 
 def stable_capture(root, excluded=()):
     snapshot = ProjectView(root, excluded).materialize()
-    snapshot["git"] = _git_evidence(root, excluded, snapshot)
     return snapshot
 
 

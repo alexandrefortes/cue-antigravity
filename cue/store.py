@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from .workspace import clean_text
 
 ACTIVE = ("running", "waiting", "cancelling")
-TERMINAL = ("completed", "failed", "cancelled", "uncertain")
+TERMINAL = ("completed", "partial", "failed", "cancelled", "uncertain")
 
 
 def uid():
@@ -19,6 +19,7 @@ def dump(value):
 def normalized(request, inherited="project"):
     return {**request, "adapter": request.get("adapter", "cue-antigravity"),
             "access": request.get("access", inherited),
+            "test_network": request.get("test_network", False),
             "required_evidence": sorted(request.get("required_evidence", [])),
             "references": sorted(request.get("references", []))}
 
@@ -125,6 +126,10 @@ class Store:
                 or any(item not in ("git", "test") for item in evidence)
                 or len(set(evidence)) != len(evidence)):
             raise ValueError("required_evidence deve conter git, test, ambos ou nenhum")
+        if "test_network" in request and (
+            type(request["test_network"]) is not bool or "test" not in evidence
+        ):
+            raise ValueError("test_network exige um teste cadastrado solicitado em required_evidence")
         refs = request.get("references", [])
         if (not isinstance(refs, list) or len(refs) > 64 or
                 any(not isinstance(ref, str) or not 0 < len(ref) <= 1024 for ref in refs)):
@@ -137,10 +142,14 @@ class Store:
             inherited = "project"
             if parent:
                 source = self.row(parent)
-                if source["state"] != "completed" or not source["session"]:
-                    raise ValueError("Continuação exige uma tarefa concluída neste projeto")
+                prior = json.loads(source["request"])
+                resumable = source["state"] in ("partial", "uncertain") and prior["scope"] == "investigate"
+                if (source["state"] != "completed" and not resumable) or not source["session"]:
+                    raise ValueError("Continuação exige tarefa concluída ou investigação retomável neste projeto")
+                if resumable and request["scope"] != "investigate":
+                    raise ValueError("Uma retomada parcial deve preservar o escopo de investigação")
                 session = source["session"]
-                inherited = json.loads(source["request"]).get("access", "project")
+                inherited = prior.get("access", "project")
             effective = normalized(request, inherited)
             mode = effective["access"]
             if mode not in ("project", "text_only"):
@@ -202,7 +211,7 @@ class Store:
                 return
             if old == "cancelling":
                 state, patch = "cancelled", None
-                result = {**result, "report": "Turno cancelado"}
+                result = {**result, "reason": "cancelled", "diagnosis": "Turno cancelado"}
             if patch and state == "completed":
                 pid = uid()
                 self.db.execute(
@@ -226,7 +235,8 @@ class Store:
                 "uncertain",
                 {
                     **evidence,
-                    "report": "Serviço interrompido durante o turno. Efeitos incertos; sem repetição automática.",
+                    "reason": "service_interrupted",
+                    "diagnosis": "Serviço interrompido durante o turno. Efeitos incertos; sem repetição automática.",
                 },
             )
         self.db.execute("UPDATE proposals SET state='interrupted' WHERE state='applying'")
@@ -267,6 +277,15 @@ class Store:
             self.db.execute("UPDATE tasks SET state='running' WHERE id=?", (row["task"],))
             self.event(row["task"], {"decision": decision, "approval": aid})
             return {"decision": decision}
+
+    def expire_permission(self, task, aid):
+        with self.tx():
+            result = self.db.execute(
+                "UPDATE approvals SET state='expired' WHERE id=? AND task=? AND state='pending'", (aid, task)
+            )
+            if result.rowcount:
+                self.db.execute("UPDATE tasks SET state='running' WHERE id=? AND state='waiting'", (task,))
+                self.event(task, {"decision": "expired", "approval": aid})
 
     def proposal(self, task, pid):
         p = self.db.execute("SELECT * FROM proposals WHERE task=? AND id=?", (task, pid)).fetchone()

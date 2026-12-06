@@ -10,6 +10,8 @@ import uuid
 class Client:
     def __init__(self, root, package=None):
         bridge = (package or root / "plugins/cue-antigravity") / "bridge.mts"
+        self.root = root.resolve()
+        self.capabilities = {"roots": {}} if (bridge.parent / "runtime/host.json").is_file() else {}
         self.p = subprocess.Popen(
             ["node", str(bridge)],
             cwd=root,
@@ -24,7 +26,7 @@ class Client:
             {
                 "protocolVersion": "2025-11-25",
                 "clientInfo": {"name": "cue-acceptance", "version": "1"},
-                "capabilities": {},
+                "capabilities": self.capabilities,
             },
         )
         self.send({"method": "notifications/initialized"})
@@ -36,7 +38,11 @@ class Client:
     def ask(self, name, args):
         self.seq += 1
         self.send({"id": self.seq, "method": name, "params": args})
-        reply = json.loads(self.p.stdout.readline())
+        while True:
+            reply = json.loads(self.p.stdout.readline())
+            if reply.get("method") != "roots/list" or "id" not in reply or not self.capabilities:
+                break
+            self.send({"id": reply["id"], "result": {"roots": [{"uri": self.root.as_uri()}]}})
         assert reply["id"] == self.seq, reply
         if "error" in reply:
             raise RuntimeError(reply["error"])
@@ -49,12 +55,12 @@ class Client:
             raise RuntimeError(text)
         return json.loads(text)
 
-    def wait(self, task, terminal=("completed", "failed", "cancelled", "uncertain"), seconds=90):
+    def wait(self, task, terminal=("completed", "partial", "failed", "cancelled", "uncertain"), seconds=90):
         cursor = 0
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             s = self.call("wait", task=task, cursor=cursor, seconds=2)
-            cursor = s["cursor"]
+            cursor = s.get("next_cursor") or s["cursor"]
             if s["state"] in terminal:
                 return s
         raise TimeoutError("Tarefa ainda não chegou ao estado esperado: " + task)

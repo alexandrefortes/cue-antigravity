@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import uuid
 from .names import container_name
+from .antigravity import MAX_FRAME
 from .workspace import readable, clean_text
 
 
@@ -217,6 +219,36 @@ class Controller:
         for cid in docker("ps", "-aq", "--no-trunc", *opts).split():
             self.remove(task, cid)
         self.sync_login("finish")
+        directory = self.task_directory(task)
+        if directory.exists():
+            shutil.rmtree(directory)
+
+    def task_directory(self, task):
+        self.labels(task)
+        return Path("/state/workspaces") / task
+
+    def state_mount(self, source, destination, *, readonly=True):
+        relative = source.relative_to("/state").as_posix()
+        return ("type=volume,src=cue-" + self.project + "-state,dst=" + destination +
+                ",volume-subpath=" + relative + (",readonly" if readonly else ""))
+
+    def settings_mount(self, task, mode):
+        dirpath = self.task_directory(task)
+        dirpath.mkdir(parents=True, exist_ok=True, mode=0o755)
+        source = Path(__file__).resolve().parents[1] / "provider"
+        settings = json.loads((source / ("settings.json" if mode == "text_only"
+                                         else "project-settings.json")).read_text(encoding="utf-8"))
+        if mode == "investigate":
+            settings["permissions"]["deny"].append("write_file(*)")
+        elif mode == "develop":
+            settings["permissions"]["allow"].append("write_file(/project)")
+            settings["permissions"]["deny"].extend(
+                "write_file(/project/" + name + ")" for name in (".git", ".agents", ".codex")
+            )
+        policy = dirpath / "settings.json"
+        policy.write_text(json.dumps(settings), encoding="utf-8")
+        policy.chmod(0o644)
+        return self.state_mount(policy, "/home/agent/.gemini/antigravity-cli/settings.json")
 
     def models(self):
         self.sync_login("prepare")
@@ -254,56 +286,40 @@ class Controller:
             + ":/home/agent", self.cfg["provider"], "models",
         )
 
-    def read_pdf(self, task, data, page):
-        # Run the parser in a disposable sibling with neither credentials, mounts nor network.
-        image = docker("inspect", "--type", "container", "--format", "{{.Image}}", os.environ["HOSTNAME"])
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-            raise ValueError("Imagem do leitor de PDF indisponível")
-        name = container_name(self.cfg["target"]["source"], self.project, "pdf") + "-" + task
-        parsed = subprocess.run(
-            ["docker", "run", "--rm", "-i", "--name", name, "--network", "none", "--read-only",
-             "--label", "io.cue.project=" + self.project, "--label", "io.cue.task=" + task,
-             "--label", "io.cue.role=document", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-             "--user", "65534:65534", "--tmpfs", "/tmp:mode=1777,size=20m", "--memory", "192m",
-             "--cpus", "1", "--pids-limit", "32", "--log-driver", "none", "--entrypoint", "timeout",
-             image, "20", "python", "-m", "cue.pdftext", str(page)],
-            input=data, capture_output=True, timeout=35,
-        )
-        if parsed.returncode:
-            raise ValueError("Não foi possível ler o texto do PDF no contêiner isolado")
-        return json.loads(parsed.stdout)
-
-    async def provider(self, task):
-        await asyncio.to_thread(self.sync_login, "prepare")
-        cid = self.create(
-            task,
-            "provider",
-            [
-                "--volume",
-                self.provider_home() + ":/home/agent",
-                self.cfg["provider"],
-                "acp",
+    def start_provider(self, task, project, mode):
+        self.sync_login("prepare")
+        mounts = ["--volume", self.provider_home() + ":/home/agent",
+                  "--mount", self.settings_mount(task, mode)]
+        if self.cfg.get("provider_offline"):
+            mounts.extend(("--network", "none", "--env", "CUE_FIXTURE_TASK=" + task))
+        if project:
+            development = mode == "develop"
+            mounts.extend(("--workdir", "/project", "--mount",
+                           self.state_mount(project, "/project", readonly=not development)))
+            if development:
+                # Keep Git metadata and host instructions immutable even in the
+                # editable copy. The parent checkout has no mount in this container.
+                for name in (".git", ".agents", ".codex"):
+                    path = project / name
+                    path.mkdir(exist_ok=True)
+                    mounts.extend(("--mount", self.state_mount(path, "/project/" + name)))
+            mounts.extend(("--security-opt", "seccomp=/opt/cue/provider/seccomp.json"))
+        return self.create(
+            task, "provider", [
+                *mounts, self.cfg["provider"], "acp",
                 "--include-default-customizations=false",
-                "--disable-telemetry",
-                "--cli_log_file=/dev/null",
+                "--disable-telemetry", "--cli_log_file=/dev/null",
+                *(["--sandbox"] if project else []),
             ],
         )
-        # Docker populates a new profile from the provider image at create time.
-        # Inspect the effective profile before attaching to the official CLI.
-        executable = docker("inspect", "--format", "{{.Path}}", cid)
-        if executable.split("/")[-1] == "agy":
-            image = docker("inspect", "--type", "container", "--format", "{{.Image}}", os.environ["HOSTNAME"])
-            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-                raise ValueError("Imagem de validação do perfil indisponível")
-            await asyncio.to_thread(
-                docker, "run", "--rm", "--read-only", "--network", "none", "--user", "10001:10001",
-                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "16",
-                "--memory", "64m", "--label", "io.cue.role=policy-check", "--label",
-                "io.cue.project=" + self.project, "--log-driver", "none",
-                "--volume", self.provider_home() + ":/home/agent:ro", "--entrypoint",
-                "python", image, "-c",
-                "from cue.controller import check_account_policy; check_account_policy('/home/agent')",
-            )
+
+    async def provider(self, task, project=None, mode="text_only"):
+        setup = asyncio.create_task(asyncio.to_thread(self.start_provider, task, project, mode))
+        try:
+            cid = await asyncio.shield(setup)
+        except asyncio.CancelledError:
+            await asyncio.gather(setup, return_exceptions=True)
+            raise
         return await asyncio.create_subprocess_exec(
             "docker",
             "start",
@@ -312,8 +328,13 @@ class Controller:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            limit=1024 * 1024,
+            limit=MAX_FRAME,
         )
+
+    def seal_provider(self, task):
+        name = container_name(self.cfg["target"]["source"], self.project, "provider") + "-" + task
+        cid = docker("inspect", "--type", "container", "--format", "{{.Id}}", name)
+        self.remove(task, cid)
 
     async def test(self, task, files, network=False):
         self.target()

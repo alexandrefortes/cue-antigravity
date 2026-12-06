@@ -33,9 +33,9 @@ class CompactConsultation(unittest.IsolatedAsyncioTestCase):
         one, two = store.claim(), store.claim()
         store.event(one, {"action": "git"})
         store.finish(two, "completed", {"git": "private diff", "tests": [{"output": "long log"}],
-                                        "report": "b" * 5000, "selection": {"model": "second"}})
+                                        "report": "b" * 7000, "selection": {"model": "second"}})
         reply = await asyncio.wait_for(second, 1)
-        self.assertEqual(reply, {"task": two, "state": "completed", "report": "b" * 4000,
+        self.assertEqual(reply, {"task": two, "state": "completed", "report": "b" * 6000,
                                  "access": "project", "truncated": True, "files_opened": None,
                                  "git_used": True, "tests_run": 1, "test_exit_codes": [None],
                                  "selection": {"model": "second", "effort": None}})
@@ -53,14 +53,14 @@ class CompactConsultation(unittest.IsolatedAsyncioTestCase):
         acp = Antigravity(None)
         acp.session = "test"
         acp.read_options(options("first", ["max"]))
-        acp.call = AsyncMock(side_effect=[(options("second", ["low", "high"]), ""),
-                                         (options("second", ["high", "low"]), "")])
+        acp.call = AsyncMock(side_effect=[options("second", ["low", "high"]),
+                                         options("second", ["high", "low"])])
         await acp.configure("second", "high")
         self.assertEqual(acp.selection, {"model": "second", "effort": "high"})
         self.assertEqual([x.args[1]["configId"] for x in acp.call.await_args_list],
                          ["model", "thought_level"])
         with self.assertRaisesRegex(ValueError, "indisponível"):
             await acp.configure("second", "max")
-        acp.call = AsyncMock(return_value=(options("second", ["high", "low"]), ""))
+        acp.call = AsyncMock(return_value=options("second", ["high", "low"]))
         with self.assertRaisesRegex(ValueError, "não confirmou"):
             await acp.configure("second", "low")

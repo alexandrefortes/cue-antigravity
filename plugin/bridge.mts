@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 
 type Args = Record<string, unknown>;
-const bridgeVersion = "0.4.2";
+const bridgeVersion = "0.5.0";
 const personalMarket = "cue-personal";
 const personalPackage = "cue-antigravity";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -95,9 +95,10 @@ const tool = (name:string, description:string, properties:Args, required:string[
   ({name, description, inputSchema:{type:"object", properties, required, additionalProperties:false}});
 const delegation = {adapter:{enum:["cue-antigravity"]},key:string,goal:string,
   scope:{enum:["investigate","propose","fix"]},expected:string,previous:string,
-  access:{enum:["project","text_only"],description:"project abre fontes sob demanda. text_only usa apenas o texto enviado. Réplicas herdam o acesso."},
+  access:{enum:["project","text_only"],description:"project usa ferramentas nativas numa cópia autorizada. text_only usa o texto enviado e o histórico autorizado. Réplicas herdam o acesso."},
   required_evidence:{type:"array",items:{enum:["git","test"]},uniqueItems:true,
     description:"Exija git, test ou ambos quando o pedido precisar de verificação. Um teste com saída diferente de zero conta como executado."},
+  test_network:{type:"boolean",description:"Solicita a rede dedicada para o teste cadastrado. Exige uma decisão assinada."},
   references:{type:"array",items:string,description:"Caminhos relativos concretos para abrir arquivos ignorados elegíveis ou arquivos distribuídos do próprio Cue. .agents/ e .codex/ na raiz são descobertos recursivamente."},
   model:{type:"string",description:"Identificador do modelo do Antigravity, conforme models."},
   effort:{type:"string",description:"Nível de raciocínio oferecido para esse modelo."}};
@@ -113,7 +114,8 @@ const tools = [
   tool("list","Reencontrar tarefas deste projeto.",{state:string},[]),
   tool("status","Consultar sessão, último evento, limpeza e aprovação.",task,["task"]),
   tool("wait","Aguardar eventos após o cursor, até 15 segundos.",{...task,cursor:integer,seconds:{type:"integer",minimum:0,maximum:15}},["task"]),
-  tool("result","Ler parecer, evidências Git, testes e referência de proposta.",task,["task"]),
+  tool("result","Ler parecer paginado, atividade Git, testes e referência de proposta.",
+    {...task,report_offset:{type:"integer",minimum:0},report_limit:{type:"integer",minimum:1,maximum:64000}},["task"]),
   tool("cancel","Cancelar o pedido identificado.",task,["task"]),
   tool("decision","Entregar decisão assinada pela pessoa para esta operação.",{id:string,decision:{enum:["allow","deny"]},signature:string},["id","decision","signature"]),
   tool("patch","Inspecionar um resumo da proposta. Para conteúdo integral use inspect com full=true. Também permite incorporar, retomar ou descartar.",{...task,id:string,action:{enum:["inspect","apply","resume","discard"]},full:{type:"boolean"}},["task","id","action"]),

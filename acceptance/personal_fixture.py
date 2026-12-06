@@ -17,11 +17,12 @@ PROVIDER_RECORD = Path('/home/agent/.gemini/antigravity-cli/conversations/privat
 
 
 def acp():
-    """The synthetic provider learns the marker only from the service's response to read."""
+    """Read the marker in the mounted checkout and report a native ACP observation."""
     def send(**fields):
         print(json.dumps({"jsonrpc": "2.0", **fields}), flush=True)
 
     session = None
+    cwd = None
     for line in sys.stdin:
         packet = json.loads(line)
         method, rid = packet["method"], packet.get("id")
@@ -30,24 +31,20 @@ def acp():
                       "agentInfo": {"name": "fixture-acp", "version": "1"}}
         elif method in ("session/new", "session/load"):
             session = packet["params"].get("sessionId") or uuid.uuid4().hex
+            cwd = Path(packet["params"]["cwd"])
             result = {"sessionId": session}
         elif method == "session/prompt":
-            text = packet["params"]["prompt"][0]["text"]
-            if text.startswith("{"):
-                action = json.loads(text)
-                if action.get("action") != "read":
-                    raise ValueError("Unexpected action: " + str(action.get("action")))
-                marker = re.fullmatch(r"1: (CUE_[AB]_[0-9a-f]{32})\s*", action["result"]["text"])
-                if not marker:
-                    raise ValueError("No valid marker in file returned by read")
-                if PROVIDER_RECORD.exists() and PROVIDER_RECORD.read_text() != marker.group(1):
-                    raise ValueError("Provider HOME contains another checkout's conversation")
-                PROVIDER_RECORD.write_text(marker.group(1))
-                command = {"action": "final", "report": marker.group(1)}
-            else:
-                command = {"action": "read", "path": "marker.txt"}
+            marker = (cwd / "marker.txt").read_text().strip()
+            if not re.fullmatch(r"CUE_[AB]_[0-9a-f]{32}", marker):
+                raise ValueError("No valid marker in mounted checkout")
+            if PROVIDER_RECORD.exists() and PROVIDER_RECORD.read_text() != marker:
+                raise ValueError("Provider HOME contains another checkout's conversation")
+            PROVIDER_RECORD.write_text(marker)
             send(method="session/update", params={"sessionId": session, "update": {
-                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": json.dumps(command)}}})
+                "sessionUpdate": "tool_call", "toolCallId": "marker", "status": "completed",
+                "kind": "read", "name": "read_file", "locations": [{"path": str(cwd / "marker.txt")}]}})
+            send(method="session/update", params={"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": marker}}})
             result = {"stopReason": "end_turn"}
         elif method == "session/cancel":
             return
@@ -116,10 +113,10 @@ def check(binary, image, receipt=None):
         context.mkdir()
         shutil.copyfile(__file__, context / "fixture.py")
         (context / "Dockerfile").write_text('ARG BASE\nFROM ${BASE}\nCOPY fixture.py /fixture.py\n'
-                                            'RUN mkdir -p /home/agent/.gemini/antigravity-cli/conversations && chown -R 65534:65534 /home/agent\n'
+                                            'RUN mkdir -p /project /session /home/agent/.gemini/antigravity-cli/conversations && chown -R 65534:65534 /home/agent\n'
                                             'USER 65534:65534\nENTRYPOINT ["python","-B","-u","/fixture.py","--acp"]\n')
         provider = "cue-acceptance/personal:" + uuid.uuid4().hex
-        docker("build", "-q", "--build-arg", "BASE=" + image, "-t", provider, str(context))
+        docker("build", "--network", "none", "-q", "--build-arg", "BASE=" + image, "-t", provider, str(context))
         stack.callback(docker, "image", "rm", provider)
         stack.callback(clean, profile, roots)
         cli = [sys.executable, "-B", str(ROOT / "setup_cue.py")]

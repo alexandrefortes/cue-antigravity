@@ -187,12 +187,15 @@ class ProjectInstallation(unittest.TestCase):
                 argv = ["setup_cue.py", action, "--root", str(root), "--service-image", "validated-image"]
                 original = market.read_bytes()
                 profile = self.root / "personal"
+                candidate = {"version": "candidate", "provider": "fixture"}
                 with (patch("sys.argv", [*argv, "--profile", str(profile)]),
-                      patch("cue.runtime.configure_install") as images, patch("cue.personal.install_personal") as publish,
+                      patch("cue.runtime.configure_install", return_value=candidate) as images,
+                      patch("cue.personal.install_personal") as publish,
                       contextlib.redirect_stdout(io.StringIO())):
                     setup_cue.main()
-                images.assert_called_once_with(profile, "validated-image", "cue-antigravity:local")
+                images.assert_called_once_with(profile, "validated-image", "cue-antigravity:local", publish=False)
                 publish.assert_called_once_with(profile, None)
+                self.assertEqual(candidate, json.loads((profile / "cue/runtime.json").read_bytes()))
                 self.assertEqual(original, market.read_bytes())
                 self.assertFalse((root / install.PACKAGE).exists())
                 self.assertEqual(b, json.loads((old / "binding.json").read_bytes()))

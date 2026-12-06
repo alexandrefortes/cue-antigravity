@@ -15,8 +15,11 @@ from .workspace import clean_text
 
 SOCKET = "/tmp/cue.sock"
 ATTENTION_TIMEOUT = 900
+COMPACT_REPORT = 6000
+REPORT_PAGE = 16000
+EVENT_PAGE = 100
 DELEGATION = ({"key", "goal", "scope", "expected"}, {
-    "adapter", "previous", "model", "effort", "access", "required_evidence", "references",
+    "adapter", "previous", "model", "effort", "access", "required_evidence", "references", "test_network",
 })
 FIELDS = {
     "delegate": DELEGATION,
@@ -27,7 +30,7 @@ FIELDS = {
     "list": (set(), {"state"}),
     "status": ({"task"}, set()),
     "wait": ({"task"}, {"cursor", "seconds"}),
-    "result": ({"task"}, set()),
+    "result": ({"task"}, {"report_offset", "report_limit"}),
     "cancel": ({"task"}, set()),
     "decision": ({"id", "decision", "signature"}, set()),
     "patch": ({"task", "id", "action"}, {"full"}),
@@ -62,8 +65,8 @@ class Service:
                         return {"task": task, "state": state, "approval": self.s.status(task)["approval"]}
                     if state in TERMINAL:
                         data = json.loads(row["result"] or "{}")
-                        report = data.get("report", "")
-                        reply = {"task": task, "state": state, "report": report[:4000]}
+                        report = data.get("report") or data.get("diagnosis") or ""
+                        reply = {"task": task, "state": state, "report": report[:COMPACT_REPORT]}
                         request = json.loads(row["request"])
                         tests = data.get("tests")
                         opened = data.get("opened")
@@ -80,6 +83,8 @@ class Service:
                             ).fetchone())
                             if not git_used:
                                 opened.add("git")
+                        if "git_used" in data:
+                            git_used = data["git_used"]
                         reply.update(
                             access=request.get("access", "project"),
                             selection={k: selection.get(k) for k in ("model", "effort")},
@@ -87,8 +92,12 @@ class Service:
                             git_used=git_used,
                             tests_run=len(tests) if tests is not None else None,
                             test_exit_codes=[run.get("exit") for run in tests] if tests is not None else None,
-                            truncated=True if len(report) > 4000 else data.get("truncated"),
+                            truncated=True if len(report) > COMPACT_REPORT else data.get("truncated"),
                         )
+                        for key in ("reason", "diagnosis", "missing_evidence", "stop_reason", "git_operations",
+                                    "context_usage"):
+                            if key in data:
+                                reply[key] = data[key]
                         if "proposal" in data:
                             reply["proposal"] = data["proposal"]
                         return reply
@@ -136,7 +145,18 @@ class Service:
             return self.s.status(task)
         if name == "result":
             row = self.s.row(task)
-            return {"task": task, "state": row["state"], "result": json.loads(row["result"] or "null")}
+            data = json.loads(row["result"] or "null")
+            offset = args.get("report_offset", 0)
+            limit = args.get("report_limit", REPORT_PAGE)
+            if type(offset) != int or offset < 0 or type(limit) != int or not 1 <= limit <= 64000:
+                raise ValueError("Paginação de parecer inválida")
+            if data and "report" in data:
+                report = data["report"]
+                end = offset + limit
+                data["report"] = report[offset:end]
+                data["report_next_offset"] = end if len(report) > end else None
+                data["report_total_chars"] = len(report)
+            return {"task": task, "state": row["state"], "result": data}
         if name == "cancel":
             return self.s.cancel(task)
         if name == "patch":
@@ -160,9 +180,12 @@ class Service:
             status = self.s.status(task)
             if status["cursor"] > cursor or status["state"] in TERMINAL or time.monotonic() >= end:
                 events = self.s.db.execute(
-                    "SELECT seq,detail FROM events WHERE task=? AND seq>? ORDER BY seq", (task, cursor)
-                )
-                return {**status, "events": [{"cursor": r[0], **json.loads(r[1])} for r in events]}
+                    "SELECT seq,detail FROM events WHERE task=? AND seq>? ORDER BY seq LIMIT ?",
+                    (task, cursor, EVENT_PAGE + 1)
+                ).fetchall()
+                shown = [{"cursor": r[0], **json.loads(r[1])} for r in events[:EVENT_PAGE]]
+                return {**status, "events": shown,
+                        "next_cursor": shown[-1]["cursor"] if len(events) > EVENT_PAGE else None}
             await asyncio.sleep(0.1)
 
     async def tick(self):
@@ -179,14 +202,14 @@ class Service:
             elif self.s.row(tid)["state"] == "cancelling":
                 job.cancel()
         pending = self.s.db.execute(
-            "SELECT id FROM tasks WHERE cleanup='pending' AND state IN ('completed','failed','cancelled','uncertain')"
+            "SELECT id FROM tasks WHERE cleanup='pending' AND state IN ('completed','partial','failed','cancelled','uncertain')"
         ).fetchall()
         for row in pending:
             tid = row[0]
             if tid in self.jobs:
                 continue
             try:
-                self.ctrl.cleanup(tid)
+                await asyncio.to_thread(self.ctrl.cleanup, tid)
                 self.s.db.execute("UPDATE tasks SET cleanup='clean' WHERE id=?", (tid,))
                 self.s.event(tid, {"cleanup": "clean"})
             except (OSError, ValueError, TimeoutError):

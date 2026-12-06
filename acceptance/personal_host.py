@@ -70,7 +70,8 @@ def tool_approval(params, thread, turn, name, args, on_elicitation):
     raise RuntimeError("No explicit decision for this Cue tool call")
 
 
-def verified_calls(binary, root, arguments, profile=None, *, timeout=1000, ephemeral=False, on_elicitation=None):
+def verified_calls(binary, root, arguments, profile=None, *, timeout=1000, ephemeral=False,
+                   on_elicitation=None, trust_checkout=False):
     """Return {root, thread, calls:[{tool,result}]} from the Local model turn.
 
     The Desktop reports workspaces for a persistent chat, as in the Local UI.
@@ -81,8 +82,9 @@ def verified_calls(binary, root, arguments, profile=None, *, timeout=1000, ephem
     root = Path(root).resolve(strict=True)
     if profile is not None:
         profile = Path(profile).resolve(strict=True)
-    if not arguments or any(name not in ("info", "list", "consult", "models") for name, _ in arguments):
-        raise ValueError("This verifier supports info, list, models and consult.")
+    if not arguments or any(name not in ("info", "list", "consult", "models", "result", "await_result")
+                            for name, _ in arguments):
+        raise ValueError("This verifier supports info, list, models, consult, await_result and result.")
     if any(name == "consult" and args.get("scope") != "investigate" for name, args in arguments):
         raise ValueError("Acceptance consultations use investigate scope.")
     model = ThreadingHTTPServer(("127.0.0.1", 0), RequestedCalls)
@@ -99,6 +101,8 @@ def verified_calls(binary, root, arguments, profile=None, *, timeout=1000, ephem
         "model_providers.cue-host-probe.wire_api":"responses",
         "model_providers.cue-host-probe.base_url":f"http://127.0.0.1:{model.server_port}/v1",
     }
+    if trust_checkout:
+        options["projects." + json.dumps(str(root)) + ".trust_level"] = "trusted"
     for key, value in options.items():
         command += ["-c", key+"="+json.dumps(value)]
     command += ["app-server", "--stdio"]

@@ -40,17 +40,22 @@ def image_id(name):
     return value
 
 
-def configure_install(profile, service_image, provider_image):
+def configure_install(profile, service_image, provider_image, *, publish=True):
     service = image_id(service_image)
     require_policy(service)
     provider = image_id(provider_image)
     account = profile_id(profile, "account")
     ensure_volume(account, "profile", personal=True)
     data = dict(version=__version__, service_image=service, provider=provider, account=account)
+    if publish:
+        publish_install(profile, data)
+    return data
+
+
+def publish_install(profile, data):
     path = settings_path(profile)
     if read(path) != formatted(data):
         atomic(path, formatted(data))
-    return data
 
 
 # Only transfer the account token. ACP conversations, logs, settings and device

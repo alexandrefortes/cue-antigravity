@@ -5,4 +5,5 @@
 !plugin/**
 plugin/binding.json
 !provider/
-!provider/settings.json
+!provider/*.json
+!provider/*.py

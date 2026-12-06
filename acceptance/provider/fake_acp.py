@@ -1,6 +1,8 @@
 """A deterministic ACP peer, used only in the acceptance image. No Google calls."""
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import uuid
@@ -26,7 +28,7 @@ def update(session, body):
             "sessionId": session,
             "update": {
                 "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": json.dumps(body)},
+                "content": {"type": "text", "text": body if isinstance(body, str) else json.dumps(body)},
             },
         },
     )
@@ -34,6 +36,7 @@ def update(session, body):
 
 sid = None
 goal = ""
+cwd = None
 for line in sys.stdin:
     packet = json.loads(line)
     record("in", packet)
@@ -47,9 +50,37 @@ for line in sys.stdin:
         }
     elif method in ("session/new", "session/load"):
         sid = packet["params"].get("sessionId", uuid.uuid4().hex)
+        cwd = Path(packet["params"]["cwd"])
         result = {"sessionId": sid}
     elif method == "session/prompt":
         prompt = packet["params"]["prompt"][0]["text"]
+        if prompt.startswith(("Work autonomously", "Analyze only")):
+            goal = json.loads(prompt.splitlines()[-1])["goal"]
+            task = os.environ.get("CUE_FIXTURE_TASK", sid)
+            if cwd == Path("/project"):
+                subprocess.check_output(["git", "diff", "--"], cwd=cwd)
+                def tool(identifier, kind, args):
+                    send(method="session/update", params={"sessionId": sid, "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": identifier, "kind": kind,
+                        "status": "completed", "rawInput": args,
+                    }})
+                tool("git", "execute", {"CommandLine": "git diff --"})
+                tool("read", "read", {"filePath": "/project/target.py"})
+                assert (cwd / "target.py").read_text()
+                if goal.startswith("patch"):
+                    (cwd / "target.py").write_text("def answer():\n    return 42\n")
+                    if goal == "patch-correct":
+                        (cwd / "new.bin").write_bytes(b"\x00\xff\x01")
+                        (cwd / "obsolete.bin").unlink()
+            if goal.startswith("hold"):
+                Path("/tmp/ready").touch()
+                while not Path("/tmp/release").exists():
+                    time.sleep(0.08)
+            update("another-session", "WRONG-SESSION")
+            send(id=rid + 90000, result={"stopReason": "cancelled"})
+            update(sid, "fixture " + goal + " task=" + task + (" target.py:2" if cwd == Path("/project") else ""))
+            send(id=rid, result={"stopReason": "end_turn"})
+            continue
         if '"goal":' in prompt.splitlines()[-1] and prompt.splitlines()[-1].startswith("{"):
             req = json.loads(prompt.splitlines()[-1])
             goal = req["goal"]

@@ -15,6 +15,7 @@ from cue.patches import patch_action
 from cue.service import Service
 from cue.store import Store, dump
 from cue.worker import verify_signature
+from cue.snapshot import Snapshot
 from cue.workspace import allowed, changes, digest, sensitive, stable_capture
 from setup_cue import identity, install_package
 
@@ -132,11 +133,12 @@ class Contract(unittest.TestCase):
         (root / "cache" / "x").touch()
         (root / ".env").write_text("irrelevant fixture")
         index = (root / ".git/index").read_bytes()
-        s = stable_capture(root)
-        self.assertIsNone(s["git"]["head"])
-        self.assertIn("+before", s["git"]["staged"])
-        self.assertIn("+edited", s["git"]["unstaged"])
-        self.assertEqual({"change", "new", ".gitignore"}, set(s["files"]))
+        target = self.root / "native"
+        snapshot = Snapshot(root, target).prepare()
+        self.assertIsNone(snapshot.head)
+        self.assertIn(b"+before", subprocess.check_output(["git", "diff", "--cached"], cwd=target))
+        self.assertIn(b"+edited", subprocess.check_output(["git", "diff"], cwd=target))
+        self.assertEqual({"change", "new", ".gitignore"}, set(snapshot.files))
         self.assertEqual(index, (root / ".git/index").read_bytes())
         for name in [
             "../x",
@@ -155,11 +157,13 @@ class Contract(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.root), "add", "archive.bin"], check=True)
         archive.write_bytes(b"oversized archive" * 150000)
         (self.root / "example.py").write_text("project code")
-        snapshot = stable_capture(self.root, ["archive.bin"])
-        self.assertIn("example.py", snapshot["files"])
-        self.assertNotIn("archive.bin", snapshot["files"])
-        self.assertNotIn("archive.bin", snapshot["index"])
-        self.assertNotIn("archive.bin", dump(snapshot["git"]))
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "native"
+            snapshot = Snapshot(self.root, target, ["archive.bin"]).prepare()
+            self.assertIn("example.py", snapshot.files)
+            self.assertNotIn("archive.bin", snapshot.files)
+            self.assertNotIn("archive.bin", snapshot.index)
+            self.assertNotIn(b"archive.bin", subprocess.check_output(["git", "diff", "--cached"], cwd=target))
         self.assertFalse(allowed("ARCHIVE.BIN", ["archive.bin"]))
         self.assertFalse(allowed("archive.bin/inside", ["archive.bin"]))
         self.assertTrue(allowed("archive.binary", ["archive.bin"]))
@@ -334,74 +338,6 @@ class Contract(unittest.TestCase):
                 await service.dispatch("list", {"project": "B"})
 
         asyncio.run(check())
-
-    def test_network_grant_allows_only_one_registered_test(self):
-        root = self.root / "repo"
-        root.mkdir()
-        subprocess.run(["git", "init", "-q", str(root)], check=True)
-
-        class Runner:
-            cfg = {"signer": "test-only", "network": "fixture-net", "test": ["check"]}
-
-            def target(self):
-                return "fixture"
-
-            async def provider(self, task):
-                return None
-
-            async def test(self, task, files, network=False):
-                calls.append(network)
-                return {"argv": ["check"], "exit": 0, "output": "fixture"}
-
-        class Peer:
-            version = {"name": "fixture"}
-
-            def __init__(self, process):
-                self.steps = iter(
-                    [
-                        {"action": "git"},
-                        {"action": "test", "network": True},
-                        {"action": "test", "network": True},
-                        {"action": "test"},
-                        {"action": "final", "report": "checked"},
-                    ]
-                )
-
-            async def start(self, previous):
-                return "fixture-session"
-
-            async def turn(self, prompt):
-                return next(self.steps)
-
-            async def close(self):
-                pass
-
-        calls = []
-
-        async def run():
-            svc = Service(self.s, root, Runner(), Peer)
-            task = (await svc.dispatch("delegate", request("net")))["task"]
-            await svc.tick()
-            for decision in ("allow", "deny"):
-                async with asyncio.timeout(10):
-                    while not (a := self.s.status(task)["approval"]):
-                        await asyncio.sleep(0.02)
-                self.assertEqual(a["operation"]["argv"], ["check"])
-                with patch("cue.service.verify_signature") as fake_signature:
-                    await svc.dispatch(
-                        "decision", {"id": a["id"], "decision": decision, "signature": "fixture"}
-                    )
-                    fake_signature.assert_called_once()
-                with self.assertRaises(ValueError):
-                    await svc.dispatch(
-                        "decision", {"id": a["id"], "decision": "allow", "signature": "fixture"}
-                    )
-            await asyncio.wait_for(svc.jobs[task], 5)
-            self.assertEqual(self.s.status(task)["state"], "completed")
-            self.assertEqual(calls, [True, False])
-
-        asyncio.run(run())
-
 
 if __name__ == "__main__":
     unittest.main()

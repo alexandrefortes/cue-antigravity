@@ -23,10 +23,12 @@ class ProviderHome(unittest.TestCase):
             self.assertIn('cue-' + checkout + ':/home/agent', run.call_args.args)
             self.assertNotIn('cue-' + account + ':/home/agent', run.call_args.args)
             create = mocks.enter_context(patch.object(controller, 'create', return_value='cid'))
+            mocks.enter_context(patch.object(controller, 'settings_mount', return_value='immutable-policy'))
             mocks.enter_context(patch('asyncio.create_subprocess_exec', new_callable=AsyncMock))
             asyncio.run(controller.provider('d' * 32))
             self.assertIn('cue-' + checkout + ':/home/agent', create.call_args.args[2])
             self.assertNotIn('cue-' + account + ':/home/agent', create.call_args.args[2])
+            self.assertIn('immutable-policy', create.call_args.args[2])
             self.assertEqual([c.args[0] for c in phase.call_args_list], ['prepare', 'finish', 'prepare'])
 
     @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() == 0, 'Linux helper container runs as root')

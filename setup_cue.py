@@ -233,9 +233,10 @@ def stop_idle(info, project, *, storage=None):
 
 def require_policy(image):
     docker("run", "--rm", "--read-only", "--network", "none", "--entrypoint", "python", image, "-B", "-c",
-           "import cue; from cue.workspace import allowed; "
+           "import cue; from cue.workspace import allowed; from pathlib import Path; "
            f"assert getattr(cue, '__version__', None) == {__version__!r}, 'reconstrua a imagem do Cue {__version__}'; "
-           "assert not allowed('plugins/cue-antigravity/bridge.mts'), 'reconstrua a imagem do Cue'")
+           "assert not allowed('plugins/cue-antigravity/bridge.mts'), 'reconstrua a imagem do Cue'; "
+           "assert Path('/opt/cue/provider/seccomp.json').is_file(), 'perfil seccomp da imagem ausente'")
 
 
 def ready_service(cid, project):
@@ -411,8 +412,10 @@ def main():
                          args.signer, args.network, args.slots is not None))
         if configure and not args.root:
             parser.error("Informe --root ao configurar preferências de um checkout")
-        runtime.configure_install(profile, args.service_image, args.provider_image)
-        print("Marketplace pessoal:", install_personal(profile, args.codex))
+        images = runtime.configure_install(profile, args.service_image, args.provider_image, publish=False)
+        market = install_personal(profile, args.codex)
+        runtime.publish_install(profile, images)
+        print("Marketplace pessoal:", market)
         if configure:
             runtime.configure_checkout(profile, args.root.resolve(strict=True), args)
         return

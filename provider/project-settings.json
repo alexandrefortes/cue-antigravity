@@ -1,0 +1,19 @@
+{
+  "agentMode": "",
+  "enableTerminalSandbox": true,
+  "allowNonWorkspaceAccess": false,
+  "toolPermission": "proceed-in-sandbox",
+  "permissions": {
+    "allow": ["read_file(/project)"],
+    "deny": [
+      "read_file(/home/agent)",
+      "read_file(/proc)",
+      "read_file(/run)",
+      "read_file(/var/run)",
+      "read_url(*)",
+      "execute_url(*)",
+      "download_url(*)",
+      "mcp(*)"
+    ]
+  }
+}

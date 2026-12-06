@@ -64,13 +64,14 @@ def check(codex=None, service_image="cue-service:local"):
         a, b = scratch / "A", scratch / "B"
         image = docker("image", "inspect", "--format", "{{.Id}}", service_image)
         image_tag = "cue-acceptance/acp:" + uuid.uuid4().hex
-        fake = docker("build", "-q", "-t", image_tag, str(ROOT / "acceptance/provider")).splitlines()[
+        fake = docker("build", "--network", "none", "-q", "--build-arg", "SERVICE_IMAGE=" + service_image,
+                      "-t", image_tag, str(ROOT / "acceptance/provider")).splitlines()[
             -1
         ]
         stack.callback(docker, "image", "rm", image_tag)
         faults_tag = "cue-acceptance/faults:" + uuid.uuid4().hex
         fault_image = docker(
-            "build", "-q", "--build-arg", "SERVICE_IMAGE="+service_image, "-t", faults_tag, str(ROOT / "acceptance/faults")
+            "build", "--network", "none", "-q", "--build-arg", "SERVICE_IMAGE="+service_image, "-t", faults_tag, str(ROOT / "acceptance/faults")
         ).splitlines()[-1]
         stack.callback(docker, "image", "rm", faults_tag)
         pa, pb = identity(a), identity(b)
@@ -204,9 +205,10 @@ assert answer()==42, f'expected 42, got {answer()}'
             target=targets(a)[0],
             test=["python", "test_target.py"],
             slots=4,
-            network=None,
+            network="fixture-pending-network",
             signer="fixture-unusable",
             provider=fake,
+            provider_offline=True,
         )
         service = start(
             "--network",
@@ -246,13 +248,15 @@ assert answer()==42, f'expected 42, got {answer()}'
         stack.callback(retire_owned)
         install_package(a, pa)
         c = connect(a)
-        other = connect(b, a / "plugins/cue-antigravity")
         expected_tools = {"info", "consult", "delegate", "await_result", "models", "list", "status", "wait",
                           "result", "cancel", "decision", "patch"}
         assert {t["name"] for t in c.ask("tools/list", {})["tools"]} == expected_tools
-        assert other.ask("tools/list", {})["tools"] == []
+        other = subprocess.run(["node", str(a / "plugins/cue-antigravity/bridge.mts")],
+                               cwd=b, input="", capture_output=True, text=True)
+        assert other.returncode and "Pacote legado fora" in other.stderr
 
         def submit(title, scope="investigate", **args):
+            args.setdefault("required_evidence", ["git", "test"])
             return c.call(
                 "delegate", key=title, scope=scope, goal=title, expected="fixture evidence", **args
             )["task"]
@@ -287,29 +291,16 @@ assert answer()==42, f'expected 42, got {answer()}'
                 flush=True,
             )
 
-        volume(pb, "state")
-        legacy_market = b / ".claude-plugin/marketplace.json"
-        legacy_market.parent.mkdir()
-        legacy_market.write_text('{"name":"b-local","plugins":[]}')
-        subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                str(ROOT / "setup_cue.py"),
-                "install",
-                "--root",
-                str(b),
-                "--test-json",
-                json.dumps(["python", "-V"]),
-                "--service-image", service_image,
-            ],
-            check=True,
-            capture_output=True,
+        state_b = volume(pb, "state")
+        start(
+            "--network", "none", "--name", container_name(b, pb, "service"),
+            "--label", "io.cue.project=" + pb, "--label", "io.cue.role=service",
+            "--tmpfs", "/tmp:mode=1777,size=256m", "--volume", b.as_posix() + ":/workspace",
+            "--volume", state_b + ":/state", "--volume", "/var/run/docker.sock:/var/run/docker.sock",
+            "--env", "CUE_CONFIG=" + json.dumps({**cfg, "project": pb, "target": targets(b)[0]}),
+            image,
         )
-        b_service = docker("inspect", "--format", "{{.Id}}", container_name(b, pb, "service"))
-        stack.callback(docker, "rm", "-f", b_service)
-        assert not (b / ".agents/plugins/marketplace.json").exists()
-        assert json.loads(legacy_market.read_bytes())["plugins"][0]["name"] == "cue-" + pb
+        install_package(b, pb)
         installed_b = connect(b)
         assert {t["name"] for t in installed_b.ask("tools/list", {})["tools"]} == expected_tools
         assert installed_b.call("list") == []
@@ -338,7 +329,7 @@ assert answer()==42, f'expected 42, got {answer()}'
 
         patch_task = submit("patch-correct", "propose")
         rr = final(patch_task)
-        assert [t["exit"] for t in rr["tests"]] == [1, 0]
+        assert [t["exit"] for t in rr["tests"]] == [0]
         pid = rr["proposal"]
         eventually(lambda: c.call("status", task=patch_task)["cleanup"] == "clean")
         assert not (a / ".cache").exists() and (a / "mine.txt").read_text() == "also unstaged\n"
@@ -350,7 +341,7 @@ assert answer()==42, f'expected 42, got {answer()}'
         conflict = c.call("patch", task=patch_task, id=pid, action="apply")
         assert conflict["state"] == "conflict" and "return 99" in (a / "target.py").read_text()
 
-        pending = submit("permission-blocked")
+        pending = submit("permission-blocked", test_network=True)
         s = c.wait(pending, terminal=("waiting", "failed"))
         assert s["state"] == "waiting", s
         try:

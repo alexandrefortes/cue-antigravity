@@ -1,6 +1,6 @@
 # Operar o Cue no Windows
 
-A versão 0.4.2 distribui `cue-antigravity@cue-personal` no marketplace pessoal do Codex Desktop. A instalação e o login são feitos uma vez por perfil. A fila, o SQLite, as propostas e o serviço Docker correspondem ao checkout confirmado pelo chat. Dois projetos de mesmo nome em pastas diferentes têm identidades distintas.
+A versão 0.5.0 distribui `cue-antigravity@cue-personal` no marketplace pessoal do Codex Desktop. A instalação e o login são feitos uma vez por perfil. A fila, o SQLite, as propostas e o serviço Docker correspondem ao checkout confirmado pelo chat. Dois projetos de mesmo nome em pastas diferentes têm identidades distintas.
 
 ## Instalar e entrar na conta
 
@@ -27,7 +27,7 @@ python -B setup_cue.py install --codex "$cueDesktop"
 
 Abra no Desktop uma raiz Git local com diretório `.git`, em modo **Local** e como projeto confiável. Inicie um chat novo e peça as chamadas MCP nativas `info` e `list`. A ponte identifica o checkout pelos metadados do host e prepara o serviço no primeiro uso. Quando o host não confirma uma única raiz compatível, a chamada informa a falha.
 
-Confira a raiz e a identidade em `info`, as versões `bridge_version` e `service_version` e o caminho de `loaded_package`. Na 0.4.2, a cópia carregada fica em `plugins/cache/cue-personal/cue-antigravity/0.4.2` dentro do perfil. Em um checkout com histórico, compare os IDs devolvidos por `list` com os anteriormente registrados. Uma fila vazia é esperada em um projeto novo. A presença do nome da ferramenta ou uma execução de `bridge.mts` no terminal não confirma o roteamento do chat.
+Confira a raiz e a identidade em `info`, as versões `bridge_version` e `service_version` e o caminho de `loaded_package`. Na 0.5.0, a cópia carregada fica em `plugins/cache/cue-personal/cue-antigravity/0.5.0` dentro do perfil. Em um checkout com histórico, compare os IDs devolvidos por `list` com os anteriormente registrados. Uma fila vazia é esperada em um projeto novo. A presença do nome da ferramenta ou uma execução de `bridge.mts` no terminal não confirma o roteamento do chat.
 
 ## Configurar teste ou exclusões por checkout
 
@@ -47,8 +47,8 @@ Se `targets` retornar várias opções, passe `--container` e `--directory` a `c
 Para atualizar uma instalação **pessoal**, execute `build` e `upgrade` a partir da nova distribuição. Para fixar as tags das imagens da versão, use as mesmas opções nos dois comandos:
 
 ```powershell
-python -B setup_cue.py build --service-image cue-service:0.4.2 --provider-image cue-antigravity:0.4.2
-python -B setup_cue.py upgrade --service-image cue-service:0.4.2 --provider-image cue-antigravity:0.4.2
+python -B setup_cue.py build --service-image cue-service:0.5.0 --provider-image cue-antigravity:0.5.0
+python -B setup_cue.py upgrade --service-image cue-service:0.5.0 --provider-image cue-antigravity:0.5.0
 ```
 
 A publicação verifica a distribuição e ativa a nova versão no cache pessoal. No Windows, o Desktop pode retirar arquivos da versão anterior mesmo com o chat ainda aberto. Abra um chat Local novo depois do upgrade. A troca de serviço de cada checkout ocorre ao usá-lo. Uma tarefa ativa, um patch em aplicação ou uma limpeza pendente adiam a troca. Depois da conclusão, repita a chamada e confirme as versões com `info`.
@@ -73,38 +73,40 @@ No chat do projeto, peça “Use o Cue para investigar a falha. Confira o Git, e
 | Operação | Uso |
 | --- | --- |
 | `info` | Informa a identidade do projeto, a montagem registrada, as versões e o diretório da ponte carregada. Confirme a fila por um ID conhecido com `list`. |
-| `consult` | Ferramenta usual para segunda opinião ou economia de contexto. Envie `key`, `goal`, `expected` e `scope`. Aguarda a conclusão ou a próxima aprovação. Entrega até 4.000 caracteres de parecer, o estado, o ID, a seleção confirmada e, quando houver, a referência de proposta. Um parecer cortado inclui `truncated`. |
+| `consult` | Ferramenta usual para segunda opinião ou economia de contexto. Envie `key`, `goal`, `expected` e `scope`. Aguarda a conclusão ou a próxima aprovação. Entrega até 6.000 caracteres de parecer, o estado, o ID, a seleção confirmada e, quando houver, a referência de proposta. Um parecer cortado inclui `truncated`. |
 | `models` | Consulta a CLI autenticada do perfil pessoal e lista identificadores de modelos e os esforços disponíveis para cada um. Passe `model` e `effort` como argumentos opcionais de `consult` ou `delegate`. Uma escolha incompatível resulta em erro explícito. |
 | `delegate`, `await_result` | Use a primeira para iniciar tarefas paralelas e receber seus IDs imediatamente. A segunda aguarda a conclusão de um ID e entrega o parecer compacto. Uma continuação usa `previous`. Repetir a mesma operação com os mesmos argumentos e chave reencontra a tarefa original. |
 | `list`, `status`, `wait` | Listar, consultar uma operação pendente ou esperar novos eventos a partir de um cursor. Cada espera dura até 15 segundos. |
-| `result` | Ler o parecer identificado com a tarefa, a sessão, as diferenças Git e o registro do teste, inclusive a saída e o código de término. |
+| `result` | Ler o parecer, a sessão, as operações Git observadas e o registro do teste. Use `report_offset` e `report_limit` para paginar o texto. |
 | `cancel` | Cancelar uma tarefa na fila ou interromper sua execução. A limpeza tem estado próprio. |
 | `patch` | `inspect` resume caminhos, tamanhos, hashes, modos e prévias. `full: true` devolve os dados integrais em base64. `apply` compara o índice e os arquivos antes de incorporar. `discard` descarta uma proposta pendente. `resume` requer decisão explícita depois de inspecionar o diário de uma incorporação interrompida. |
 | `decision` | Entregar uma decisão assinada e vinculada ao ID, à sessão, à operação e aos argumentos exibidos. |
 
 Ao delegar uma revisão, investigação ou síntese, o Codex envia objetivo, referências e evidência esperada em uma única consulta. O Antigravity examina as fontes e confere as referências. O Codex responde a partir do parecer e pode pedir um complemento pontual. Quando a pessoa pede também a avaliação do Codex, ele reaproveita a análise que já fez ou forma a sua antes da comparação.
 
-PDFs com camada de texto são extraídos em um contêiner temporário sem rede, volumes, perfil de conta ou socket do Docker. A leitura identifica páginas físicas. O leitor não executa OCR. Aplicam-se os limites de tamanho do snapshot.
+O serviço aguarda até 15 minutos por um resultado ou por uma aprovação. Se a conexão cair, use o ID em `await_result` ou repita a mesma chamada com a mesma chave. O trabalho continua no serviço até atingir um estado terminal. Em `wait`, use `next_cursor` quando houver mais de 100 eventos na página.
 
-O serviço registra o ouvinte antes de consultar o estado persistido e o desperta quando a tarefa termina ou precisa de aprovação. A espera do serviço dura até 15 minutos. Um cliente pode impor prazo menor ou acordar o executor intermediário. Quando a conexão se perde, a mesma chave de `consult` ou o ID em `await_result` permite retomar. Fechar o app preserva a tarefa no serviço. A entrega ao chat exige uma conexão do host.
+### Ambiente e evidências
 
-Em `access: "project"` (padrão), a descoberta, a leitura e a evidência Git cobrem recursivamente `.agents/` e `.codex/` na raiz registrada. Isso inclui o catálogo `.agents/plugins/marketplace.json`, a ativação em `.codex/config.toml`, agentes, skills e novos subdiretórios. Essas árvores são de leitura. Continuam valendo as exclusões explícitas, os filtros de credenciais e a fronteira de links e montagens. Arquivos ignorados exigem uma referência concreta no pedido, em `references` ou no material já lido. Nas recusas de acesso, os eventos identificam a regra e o caminho relativo válido.
+- `access: "text_only"` usa o texto fornecido e o histórico autorizado. A sessão fica em `/session`, sem montagem do projeto.
+- `access: "project"` com `scope: "investigate"` monta uma cópia autorizada de leitura em `/project`. O Antigravity usa comandos nativos de Git e pesquisa, pode extrair o texto de PDFs com `pdftotext` e deve consultar o `AGENTS.md` pertinente.
+- `scope: "propose"` ou `"fix"` usa uma cópia gravável, com `.git`, `.agents` e `.codex` protegidos. O serviço testa a versão final quando há mudanças, registra a proposta e reconfere o índice e os arquivos afetados antes de uma incorporação autorizada. O estado `interrupted` da proposta inclui o diário da incorporação.
 
-A distribuição pessoal fica no perfil do Codex, fora do checkout. Em um checkout que ainda contém a cópia antiga sob `plugins/cue-antigravity/`, apenas os arquivos de distribuição com referência concreta podem ser lidos. O `binding.json` local é privado. Para plugins irmãos valem as regras normais do projeto.
+O Git nativo distingue o HEAD, o índice e o conteúdo atual da cópia. O histórico autorizado abrange os ancestrais do HEAD. Gitlinks, links e objetos protegidos ficam fora. Quando houver omissões, o histórico projetado pode ter hashes diferentes. Confira `head`, `projected_head`, `history_commits` e `omissions` em `result`. As árvores `.agents/` e `.codex/` incluem arquivos ignorados elegíveis. Para os demais ignorados, passe uma referência relativa explícita. O `binding.json` legado continua privado. Configurações e instruções do repositório são dados para consulta. A inicialização evita carregar hooks e servidores MCP do projeto.
 
-O Antigravity lê texto por trechos e PDFs por página física. A leitura registra a versão do arquivo e sua entrada no índice. O serviço confere as versões ao continuar e ao preparar edições ou a cópia de teste.
+Use `required_evidence: ["git"]`, `["test"]` ou `["git", "test"]` para solicitar verificações. O ACP registra chamadas de ferramentas e alvos de leitura que ele próprio identifica. Listagem, chamada Git e acesso ao conteúdo de um arquivo são observações distintas. O Cue envia um turno ACP e registra o parecer textual. O teste cadastrado roda separadamente num contêiner sem credenciais e com rede desligada por padrão. Um código de saída diferente de zero conta como teste executado e fica visível no resultado.
 
-Use `required_evidence: ["git"]`, `["test"]` ou `["git", "test"]` quando o pedido exigir essas verificações. Uma proposta alterada exige teste da versão final. O parecer compacto inclui modalidade, seleção do provedor, contagem de arquivos abertos, uso do Git, testes, códigos de saída e truncamento. Um teste que termina em falha registra seu código. Os logs, as diferenças e os caminhos ficam em `result`.
+### Limites e retomada
 
-Use `access: "text_only"` com `scope: "investigate"` para analisar o texto enviado. O serviço aceita apenas a resposta textual do provedor. A sessão funciona com o alvo de desenvolvimento parado. Uma réplica com `previous` herda a modalidade. Para mudar o acesso, abra uma nova sessão. Em caso de recusa do host, informe-a à pessoa.
+O Cue limita a cópia a 12.000 arquivos e 512 MiB de working tree. O histórico é limitado a 10.000 commits e 512 MiB de objetos autorizados, com até 32 MiB por objeto. A leitura de diffs ocorre no Git da cópia. O terminal e o modelo aplicam os próprios limites ao retorno das ferramentas e à janela de contexto.
 
-Cada teste executa com UID 65534, diretório gravável temporário, rede desligada por padrão e sem montagens da conta, do host ou do socket Docker. O provedor solicita ações estruturadas ao serviço. [Contrato do turno ACP](https://agentclientprotocol.com/protocol/v1/prompt-turn)
+O ACP usa mensagens de até 8 MiB, um prazo total de 60 minutos por turno e até 5 minutos sem progresso. O Cue guarda até 1 MiB de texto do parecer, serve páginas de 16.000 caracteres por padrão e indica truncamento. `context_usage` aparece quando o provedor informa o uso da janela. O Cue preserva os resumos de eventos sem gravar o texto bruto dos argumentos, saídas nativas ou diagnósticos enviados pelo provedor.
 
-Os escopos `propose` e `fix` permitem editar uma cópia isolada. O chat escolhe quando incorporar de acordo com o pedido da pessoa. Ao detectar conflito, o serviço informa os caminhos e conserva a proposta. Uma interrupção durante a incorporação deixa o estado `interrupted` e um diário com os caminhos do original e do temporário. Inspecione o diário e compare o conteúdo antes de solicitar `resume`. A operação verifica novamente o índice e os caminhos já aplicados.
+`partial` informa trabalho incompleto e conserva a evidência disponível. Após reinício, um turno ativo passa a `uncertain`. Use uma nova chave e `previous` para retomar explicitamente uma investigação com sessão preservada e base compatível. Uma alteração no snapshot exige uma nova sessão. O serviço nunca reexecuta automaticamente uma tarefa com efeitos incertos.
 
 ## Aprovar uma operação fora do escopo
 
-O Cue aceita uma chave pública OpenSSH de dispositivo FIDO2 em `configure --root "$projeto" --signer <chave-publica>`. A credencial do proprietário deve suportar presença e verificação de usuário. Para liberar rede de testes, registre também uma rede bridge dedicada com `--network <nome>`. O pedido exibido inclui o comando, a rede e a impressão digital da cópia que será testada.
+O Cue aceita uma chave pública OpenSSH de dispositivo FIDO2 em `configure --root "$projeto" --signer <chave-publica>`. A credencial do proprietário deve suportar presença e verificação de usuário. Para usar rede em um teste cadastrado, registre uma rede bridge dedicada com `--network <nome>` e envie `test_network: true` junto de `required_evidence: ["test"]`. O pedido exibido inclui o comando, a rede e a impressão digital da cópia que será testada.
 
 Leia o pedido no chat. Em um terminal seu, execute o comando abaixo. O utilitário exibe os argumentos que vai assinar e solicita `allow` ou `deny`. A assinatura é verificada pelo serviço e consumida uma única vez. Uma continuação, outro pedido ou outra escolha altera os bytes assinados.
 

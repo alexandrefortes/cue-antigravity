@@ -29,15 +29,13 @@ Se a delegação for bloqueada ou o provedor falhar, informe o estado e o modelo
 
 ## Acesso, evidência e propostas
 
-Em `project` (padrão), deixe o Antigravity localizar e abrir as fontes. Para um arquivo ignorado pelo Git, envie o caminho relativo exato em `references`. Isso permite ler um arquivo elegível, sem autorizar escrita nem varredura da pasta. Se o Cue informar que mudou a versão de um arquivo lido ou sua entrada no índice, inicie uma investigação da base atual com nova chave, sem `previous`.
+Em `project` (padrão), envie o objetivo e deixe o Antigravity descobrir as fontes e usar Git e outros recursos nativos. `.agents/` e `.codex/` da raiz ficam disponíveis recursivamente para leitura. Para incluir um arquivo ignorado elegível fora dessas árvores ou um arquivo distribuído do Cue legado, passe o caminho relativo concreto em `references`. O `binding.json` legado é privado.
 
-Em uma revisão de configuração do projeto, a descoberta e o Git abrangem `.agents/` e `.codex/` da raiz recursivamente, com escrita bloqueada. O marketplace pessoal pertence ao perfil de quem usa o Codex e fica fora do checkout. Ao revisar uma instalação antiga ainda presente no projeto, indique em `references` o caminho exato do arquivo distribuído. O `binding.json` antigo é privado. Se a leitura for recusada, informe o caminho e a regra que impediu a verificação.
+Use `required_evidence: ["git"]`, `["test"]` ou `["git", "test"]` quando o pedido precisar dessas verificações. O agente usa a própria ferramenta Git numa cópia com HEAD, índice e arquivos autorizados. O Cue executa o teste cadastrado separadamente e registra o código de saída. A rede de teste é opcional e depende de uma decisão assinada para `test_network: true`.
 
-Se o pedido exigir Git, o teste cadastrado ou ambos, inclua `required_evidence: ["git"]`, `["test"]` ou `["git", "test"]`. A exigência vale para aquele turno. Repita-a na réplica se for necessária uma nova verificação. O Git mostra o estado do projeto registrado. Para revisar as mudanças da cópia proposta, use `patch` com `action: "inspect"`.
+Para uma crítica ou síntese limitada ao texto enviado, use `access: "text_only"` e `scope: "investigate"`. Envie o trecho no objetivo. A réplica herda a modalidade. Para mudar a modalidade de acesso entre texto e projeto, use uma nova sessão sem `previous`.
 
-Para uma crítica ou síntese limitada ao texto enviado, use `access: "text_only"` com escopo `investigate` e omita `required_evidence`. Inclua no pedido o trecho que a pessoa destinou à análise. Um caminho em `references` não fornece o conteúdo do arquivo. A réplica herda a modalidade. Para mudar o acesso, inicie outro pedido sem `previous`.
-
-O parecer compacto informa a modalidade, o modelo e o esforço confirmados quando disponíveis, a quantidade de arquivos distintos abertos e as verificações executadas. Consulte `result` se faltar um detalhe decisivo. Logs e diffs também têm limites de captura. Se o trecho necessário ficou de fora, peça um complemento pontual.
+Use `result` para ver detalhes de evidência, falha ou execução parcial. Quando `report_next_offset` aparecer, recupere o trecho necessário com `report_offset`. Arquivos disponíveis ou listados não confirmam leitura. Se precisar retomar uma investigação parcial com contexto preservado, use nova chave e `previous`. Se a base mudou, inicie uma sessão nova sobre os dados atuais.
 
 Ao inspecionar ou incorporar, passe a `patch` o ID da proposta e o da tarefa que a criou. Peça `full: true` apenas se precisar do conteúdo integral. Para retestar uma proposta pendente, use `previous` com a tarefa que a criou e `required_evidence: ["test"]`. A réplica testa a cópia com as mudanças pendentes. Se apenas retestar, a proposta conserva os IDs originais.
 

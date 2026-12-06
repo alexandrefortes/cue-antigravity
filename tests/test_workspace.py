@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from cue.patches import patch_action
 from cue.store import Store
+from cue.snapshot import Snapshot
 from cue import workspace
 from cue.workspace import ProjectView, WorkspaceChanged, text_page
 
@@ -25,6 +26,15 @@ class WorkspaceTest(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True).stdout
+
+    def native_evidence(self):
+        with tempfile.TemporaryDirectory(dir=self.tmp.name) as folder:
+            target = Path(folder) / "snapshot"
+            Snapshot(self.root, target, ["private"]).prepare()
+            def run(*args):
+                return subprocess.check_output(["git", *args], cwd=target).decode()
+            return {"status": run("status", "--short", "--untracked-files=all"),
+                    "staged": run("diff", "--cached"), "unstaged": run("diff")}
 
     def put(self, name, data):
         path = self.root / name
@@ -65,8 +75,7 @@ class WorkspaceTest(unittest.TestCase):
             return directory_items(root, folder, excluded)
         with patch.object(workspace, "_directory_items", watched):
             self.assertEqual(self.view.discover(), sorted([skill, sibling, "new.py", ".gitignore"]))
-        with patch("cue.workspace._collect", side_effect=AssertionError("unexpected capture")), \
-             patch("cue.workspace._git_evidence", side_effect=AssertionError("unexpected diff")):
+        with patch("cue.workspace._collect", side_effect=AssertionError("unexpected capture")):
             contents = base64.b64decode(self.view.read(skill)[1]).decode()
             self.view.add_reference(contents, source=skill)
             self.assertEqual(b"ignored evidence", base64.b64decode(self.view.read("vendor/known.txt")[1]))
@@ -92,7 +101,7 @@ class WorkspaceTest(unittest.TestCase):
             self.put(name, ("current " + name + "\n").encode())
         index = (self.root / ".git/index").read_bytes()
         self.assertEqual(sorted(tracked + untracked), self.view.discover())
-        evidence = self.view.git()
+        evidence = self.native_evidence()
         for name in tracked:
             self.assertIn("AM " + name, evidence["status"])
             self.assertIn("+staged " + name, evidence["staged"])
@@ -116,7 +125,7 @@ class WorkspaceTest(unittest.TestCase):
         for name in distributed + local:
             self.put(name, ("private worktree fixture " + name).encode())
         names = self.view.discover()
-        git = self.view.git()
+        git = self.native_evidence()
         snapshot = self.view.materialize()
         for name in distributed + local:
             with self.subTest(name=name):
@@ -140,7 +149,7 @@ class WorkspaceTest(unittest.TestCase):
                 requested.verify_write(name)
         self.assertEqual(set(distributed), set(requested.versions))
         self.assertTrue(set(distributed).isdisjoint(requested.discover()))
-        self.assertNotIn(prefix, json.dumps(requested.git()))
+        self.assertNotIn(prefix, json.dumps(self.native_evidence()))
         snapshot = requested.materialize()
         self.assertTrue(set(distributed).isdisjoint(snapshot["files"]))
         self.assertTrue(set(distributed).isdisjoint(snapshot["index"]))
@@ -175,7 +184,7 @@ class WorkspaceTest(unittest.TestCase):
         self.put(package_skill, b"ordinary skill")
         with self.assertRaises(ValueError):
             ProjectView(self.root, excluded=[package_skill], references=[package_skill]).read(package_skill)
-        self.assertNotIn(secret.decode(), json.dumps(view.git()))
+        self.assertNotIn(secret.decode(), json.dumps(self.native_evidence()))
 
     def test_changed_worktree_or_index_refuses_materialization_and_continuation(self):
         self.put("readme", b"original")
@@ -212,9 +221,9 @@ class WorkspaceTest(unittest.TestCase):
         materialized = self.view.materialize()
         self.assertIn("data.bin", materialized["unavailable"])
         self.assertNotIn("data.bin", materialized["files"])
-        evidence = self.view.git()
+        evidence = self.native_evidence()
         self.assertNotIn(secret.decode(), json.dumps(evidence))
-        self.assertIn("omitido", evidence["unstaged"])
+        self.assertNotIn("notes", evidence["unstaged"])
 
     def test_git_omits_hunks_from_sensitive_config_history_but_keeps_clean_changes(self):
         config = ".codex/config.toml"
@@ -234,7 +243,7 @@ class WorkspaceTest(unittest.TestCase):
         raw = self.git("diff", "--cached", "--", config)
         self.assertIn(b"PRIVATE_HISTORY_B", raw)
         self.assertNotIn(header, raw)
-        evidence = self.view.git()
+        evidence = self.native_evidence()
         self.assertNotIn("PRIVATE_HISTORY", json.dumps(evidence))
         self.assertNotIn(header.decode(), json.dumps(evidence))
         self.assertIn("+CLEAN_STAGED", evidence["staged"])
@@ -266,7 +275,7 @@ class WorkspaceTest(unittest.TestCase):
         self.put("file", b"a\r\nx\r\n")
         status = self.git("status", "--short").decode()
         idx = (self.root / ".git/index").read_bytes()
-        self.assertEqual(status, self.view.git()["status"])
+        self.assertEqual(status, self.native_evidence()["status"])
         self.assertEqual(idx, (self.root / ".git/index").read_bytes())
 
     def test_prior_proposal_cannot_edit_installed_plugin_or_catalog(self):
