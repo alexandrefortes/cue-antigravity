@@ -102,6 +102,8 @@ O Cue limita a cópia a 12.000 arquivos e 512 MiB de working tree. O histórico 
 
 O ACP usa mensagens de até 8 MiB, um prazo total de 60 minutos por turno e até 5 minutos sem progresso. O Cue guarda até 1 MiB de texto do parecer, serve páginas de 16.000 caracteres por padrão e indica truncamento. `context_usage` aparece quando o provedor informa o uso da janela. O Cue preserva os resumos de eventos sem gravar o texto bruto dos argumentos, saídas nativas ou diagnósticos enviados pelo provedor.
 
+O aviso de cota de terceiros do Antigravity antes da primeira ferramenta é registrado como `provider_quota`. Uma nova consulta depende de um novo pedido.
+
 `partial` informa trabalho incompleto e conserva a evidência disponível. Após reinício, um turno ativo passa a `uncertain`. Use uma nova chave e `previous` para retomar explicitamente uma investigação com sessão preservada e base compatível. Uma alteração no snapshot exige uma nova sessão. O serviço nunca reexecuta automaticamente uma tarefa com efeitos incertos.
 
 ## Aprovar uma operação fora do escopo

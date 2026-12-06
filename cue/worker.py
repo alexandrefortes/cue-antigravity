@@ -99,6 +99,10 @@ def sanitize(value):
     return clean_text(value)
 
 
+def quota_notice(report):
+    return bool(re.fullmatch(r"⚠[\ufe0f\s]*Third-party quota reached\.[^\r\n]{0,500}", report.strip()))
+
+
 async def isolated_call(function, *args):
     work = asyncio.create_task(asyncio.to_thread(function, *args))
     try:
@@ -307,6 +311,11 @@ class Worker:
                 await acp.close()
             results.update(report=sanitize(report), selection=acp.selection, stop_reason=acp.stop,
                            report_bytes=acp.report_size, fragments=acp.fragment_count, truncated=acp.truncated)
+            if not results.get("observed_tools") and quota_notice(report):
+                results.update(reason="provider_quota",
+                               diagnosis="O Antigravity atingiu a cota de modelos de terceiros.")
+                self.store.finish(task, "failed", results)
+                return
             if acp.stop != "end_turn":
                 results["reason"] = "provider_" + acp.stop
                 state = "cancelled" if acp.stop == "cancelled" else "partial"

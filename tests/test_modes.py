@@ -99,6 +99,16 @@ class AccessModes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sequel["access"], "text_only")
         self.assertEqual(self.ctrl.context, (None, "text_only"))
 
+    async def test_provider_quota_notice_cannot_be_a_successful_report(self):
+        async def quota(_, prompt):
+            return "⚠ Third-party quota reached. Resets in 2h."
+
+        with patch.object(Peer, "turn", quota):
+            reply = await self.consult(required_evidence=["test"])
+        self.assertEqual((reply["state"], reply["reason"], reply["tests_run"]),
+                         ("failed", "provider_quota", 0))
+        self.assertEqual(self.ctrl.copies, [])
+
     async def test_native_turn_and_development_copy_are_independent(self):
         original = self.source.read_bytes()
         ready = await self.consult(required_evidence=["git"])
